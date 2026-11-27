@@ -1,0 +1,26 @@
+{
+    "_comment": "GPT-2 XL 档 + Qwen tokenizer,~1.72B 参数。34B token / 65k steps / 4×H100 约 4 天(MFU 25%)",
+    "nlayers": 48,
+    "n_ctx": 1024,
+    "d_model": 1600,
+    "n_head": 25,
+    "vcb_sz": 151936,
+    "dropout": 0.0,
+    "scale": true,
+
+    "tokenizer": "Qwen/Qwen2.5-1.5B",
+    "eos_id": 151643,
+
+    "train": {
+        "max_lr": 2e-4,
+        "min_lr": 2e-5,
+        "warmup_steps": 2000,
+        "total_steps": 65000,
+        "weight_decay": 0.1,
+        "beta1": 0.9,
+        "beta2": 0.95,
+        "grad_clip": 1.0,
+        "batch_tokens": 524288,
+        "dtype": "bfloat16"
+    }
+}
