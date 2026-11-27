@@ -1,0 +1,25 @@
+{
+    "_comment": "GPT-2 架构 ~458M 参数(Qwen tokenizer,151936 vocab)。字段名与 Model.GPT2 构造参数一一对应",
+    "nlayers": 24,
+    "n_ctx": 1024,
+    "d_model": 1024,
+    "n_head": 16,
+    "vcb_sz": 151936,
+    "dropout": 0.0,
+    "scale": true,
+
+    "tokenizer": "Qwen/Qwen2.5-1.5B",
+    "eos_id": 151643,
+
+    "train": {
+        "max_lr": 6e-4,
+        "min_lr": 6e-5,
+        "warmup_steps": 2000,
+        "weight_decay": 0.1,
+        "beta1": 0.9,
+        "beta2": 0.95,
+        "grad_clip": 1.0,
+        "batch_tokens": 524288,
+        "dtype": "bfloat16"
+    }
+}

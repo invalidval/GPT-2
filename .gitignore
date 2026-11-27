@@ -1,0 +1,5 @@
+ckpt/
+data/
+weight/
+*.old
+__pycache__

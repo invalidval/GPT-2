@@ -1,0 +1,214 @@
+'''
+数据并行，程序会为每个GPU创建一个进程，每个进程中有对应的模型和优化器本地副本，并且每个优化器上不仅模型参数相同（有相关的扩展优化技术对模型参数进行分片，如FSDP，后面会进行介绍），
+优化器的随机数种子也相同。DDP会在训练过程内部维持这种同步。每个不同的进程中会接受到不同的数据集样本采样（即Data Parallel，数据并行）。
+'''
+
+import torch
+import torch.multiprocessing as mp
+from torch.utils.data.distributed import DistributedSampler
+from torch.utils.data import Dataset, DataLoader
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+import torch.distributed as dist
+from torch.distributed import init_process_group, destroy_process_group
+import os
+import math
+import sys
+
+
+# Model.py 在并列的 src/ 目录下,把它加进模块搜索路径
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from Model import GPT2  # 手写模型
+
+class RandomTokenDataset(Dataset):
+    """假数据:随机 token id,只用于验证 DDP 管线。
+    之后把 __getitem__ 换成 memmap 读 train.bin 就是正式版。"""
+
+    def __init__(self, n_samples, seq_len, vocab):
+        self.seq_len = seq_len
+        self.vocab = vocab
+        self.n = n_samples
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        # 用 i 做种子:所有进程对同一条样本生成相同内容,sampler 负责分派不重叠
+        g = torch.Generator().manual_seed(i)
+        return torch.randint(0, self.vocab, (self.seq_len,), generator=g)
+
+
+def get_lr(step, warmup_steps, total_steps, peak_lr):
+    if step < warmup_steps:
+        return peak_lr * step / max(1, warmup_steps)
+    t = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+    decay = 0.5 * (1 + math.cos(math.pi * t))          # 1 → 0
+    return peak_lr * (0.1 + 0.9 * decay)               # 最低衰减到 10% 峰值
+
+
+
+
+
+def ddp_setup(rank, world_size):
+    # os.environ["MASTER_ADDR"] = "localhost"
+
+    # os.environ["MASTER_PORT"] = "12355"
+
+    torch.cuda.set_device(rank)
+
+    init_process_group(backend = "nccl", rank = rank, world_size = world_size)
+
+    print(f"[rank {rank}] process group ready", flush=True)
+
+
+def prepare_dataloader(dataset, batch_size):
+    return DataLoader(
+        dataset,
+        batch_size = batch_size,
+        pin_memory = True,
+        shuffle = False,
+        sampler = DistributedSampler(dataset),
+        drop_last = True,
+    )
+
+class Trainer:
+    def __init__(self, model, train_data, optimizer, gpu_id, save_every):
+        self.gpu_id = gpu_id
+        self.model = model.to(gpu_id)
+        self.train_data = train_data
+        self.optimizer  = optimizer
+        self.save_every = save_every
+
+        self.model = DDP(model, device_ids = [gpu_id]) # 将模型封装进GPU
+
+    # 检查是否多卡同步
+    # _run_step 里,loss.backward() 和 clip 之间插入
+    # def _check_grad_sync(self):
+    #     # 本 rank 的总梯度范数
+    #     total_norm = torch.norm(torch.stack(
+    #         [p.grad.norm() for p in self.model.parameters() if p.grad is not None]
+    #     )).to(self.gpu_id)
+
+    #     # all-reduce 拿各 rank 的值做对比:算 max 和 min
+    #     gmax = total_norm.clone(); dist.all_reduce(gmax, op=dist.ReduceOp.MAX)
+    #     gmin = total_norm.clone(); dist.all_reduce(gmin, op=dist.ReduceOp.MIN)
+
+    #     if self.gpu_id == 0:
+    #         print(f"grad norm min={gmin.item():.6f} max={gmax.item():.6f} "
+    #             f"{'SYNCED' if torch.allclose(gmin, gmax) else 'NOT SYNCED!'}")
+    
+    def _save_checkpoint(self, step, epoch, path):
+        ckp = {
+            "model": self.model.module.state_dict(), # 模型 当前的参数状态
+            "optimizer": self.optimizer.state_dict(),
+            "step": step,
+            "epoch": epoch,
+        
+        }
+        PATH = f"{path}/checkpoint_{step}.pt"
+        torch.save(ckp, PATH)
+        print(f"Step {step} | checkpoint saved at {PATH}", flush = True)
+
+    def _load_checkpoint(self, path):
+        ckp = torch.load(path, map_location = "cpu")
+
+        self.model.module.load_state_dict(ckp["model"])
+        self.optimizer.load_state_dict(ckp["optimizer"])
+        for state in self.optimizer.state.values():
+            for k,v in state.items():
+                if isinstance(v, torch.Tensor):
+                    v.to(self.gpu_id)
+
+        print(f"[rank {self.gpu_id}] resumed from {path} "
+              f"(step {ckp['step']}, epoch {ckp['epoch']})", flush=True)
+        return ckp["step"], ckp["epoch"]
+        
+    
+    def _run_step(self, step, x):
+        x = x.to(self.gpu_id, non_blocking= True)
+        output = self.model(x, labels = x)
+        loss = output[0]
+        loss.backward()
+
+        # self._check_grad_sync()
+
+        torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+        self.optimizer.step()
+        self.optimizer.zero_grad(set_to_none = True)
+
+        return loss
+
+    
+    def train(self, max_steps, peak_lr = 6e-4, warmup = 200, resume = None, save_ckpt_path = "ckpt"):
+        self.model.train()
+        step = 0
+        epoch = 0
+        if resume:
+            step, epoch = self._load_checkpoint(resume)
+            step += 1
+        while step < max_steps:
+            for batch in self.train_data:
+                lr = get_lr(step, warmup, max_steps, peak_lr)
+                for g in self.optimizer.param_groups:
+                    g["lr"] = lr
+                loss = self._run_step(step, batch)
+
+                if self.gpu_id == 0 and step % 50 == 0:
+                    print(f"step {step:5d} | loss {loss.item():.4f} | lr {lr:.2e}")
+
+                if self.gpu_id == 0 and step % self.save_every == 0:
+                    self._save_checkpoint(step, epoch, save_ckpt_path)
+                step += 1
+                if step >= max_steps:
+                    break
+            
+            self.train_data.sampler.set_epoch(epoch)
+            epoch += 1 # 过了一遍所有数据
+
+def main():
+    
+    import argparse, json
+
+    ap = argparse.ArgumentParser()
+
+    ap.add_argument("--config", default = "configs/gpt2-400m.json")
+    ap.add_argument("--save-ckpt-path", default = "ckpt",
+                help="checkpoint 保存路径,如 ckpt/run1")
+    ap.add_argument("--resume", default = None,
+                help="checkpoint 路径,如 checkpoint_1000.pt")
+
+    args = ap.parse_args()
+
+    with open(args.config) as f:
+        cfg = json.load(f)
+
+    local_rank = int(os.environ["LOCAL_RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+
+    print(f"[rank {local_rank}] hello, entering main", flush=True)
+
+    ddp_setup(local_rank, world_size)
+
+    model = GPT2(nlayers=cfg["nlayers"], n_ctx=cfg["n_ctx"],
+                 d_model=cfg["d_model"], n_head=cfg["n_head"],
+                 vcb_sz=cfg["vcb_sz"], dropout=cfg["dropout"],
+                 scale=cfg["scale"])
+    dataset = RandomTokenDataset(n_samples=10_000, seq_len=256, vocab=cfg["vcb_sz"])
+
+    loader = prepare_dataloader(dataset, batch_size = 8)
+
+    t = cfg["train"]
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr = t["max_lr"],
+    weight_decay=t["weight_decay"],
+    betas = (t["beta1"], t["beta2"]))
+
+    trainer = Trainer(model, loader, optimizer, local_rank, save_every = 500)
+    trainer.train(max_steps = 2000, peak_lr = t["max_lr"] , warmup = t["warmup_steps"], resume = args.resume, save_ckpt_path = args.save_ckpt_path)
+
+    destroy_process_group()
+    
+
+if __name__ == "__main__": main()
+
+
