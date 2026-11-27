@@ -1,5 +1,6 @@
-ckpt/
+ckpts/
 data/
 weight/
 *.old
 __pycache__
+*.egg-info

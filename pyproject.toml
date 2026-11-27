@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpt2"
+version = "0.1.0"
+description = "Hand-written GPT-2: model, DDP trainer, data pipeline"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["gpt2"]

@@ -15,10 +15,13 @@ import os
 import math
 import sys
 
+import argparse, json
 
-# Model.py 在并列的 src/ 目录下,把它加进模块搜索路径
-sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
-from Model import GPT2  # 手写模型
+from gpt2.model import GPT2Handwritten as GPT2  # 手写模型
+
+PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # = gpt2/
+default_config = os.path.join(PKG, "configs", "gpt2-400m.json")
+default_ckpt_save = os.path.join(PKG, "ckpts")
 
 class RandomTokenDataset(Dataset):
     """假数据:随机 token id,只用于验证 DDP 管线。
@@ -98,6 +101,7 @@ class Trainer:
     #             f"{'SYNCED' if torch.allclose(gmin, gmax) else 'NOT SYNCED!'}")
     
     def _save_checkpoint(self, step, epoch, path):
+        os.makedirs(path, exist_ok=True)
         ckp = {
             "model": self.model.module.state_dict(), # 模型 当前的参数状态
             "optimizer": self.optimizer.state_dict(),
@@ -105,7 +109,7 @@ class Trainer:
             "epoch": epoch,
         
         }
-        PATH = f"{path}/checkpoint_{step}.pt"
+        PATH = os.path.join(path, f"checkpoint_{step}.pt")
         torch.save(ckp, PATH)
         print(f"Step {step} | checkpoint saved at {PATH}", flush = True)
 
@@ -166,14 +170,13 @@ class Trainer:
             epoch += 1 # 过了一遍所有数据
 
 def main():
-    
-    import argparse, json
+
 
     ap = argparse.ArgumentParser()
 
-    ap.add_argument("--config", default = "configs/gpt2-400m.json")
-    ap.add_argument("--save-ckpt-path", default = "ckpt",
-                help="checkpoint 保存路径,如 ckpt/run1")
+    ap.add_argument("--config", default = default_config )
+    ap.add_argument("--save-ckpt-path", default = default_ckpt_save,
+                help="checkpoint 保存路径, 在项目的ckpt/")
     ap.add_argument("--resume", default = None,
                 help="checkpoint 路径,如 checkpoint_1000.pt")
 
