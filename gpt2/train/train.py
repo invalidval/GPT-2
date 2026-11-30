@@ -19,12 +19,20 @@ import argparse, json
 
 from gpt2.model import GPT2Handwritten as GPT2  # 手写模型
 
-PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # = gpt2/
-default_config = os.path.join(PKG, "configs", "gpt2-400m.json")
-default_ckpt_save = os.path.join(PKG, "ckpts")
+from contextlib import nullcontext
+from functools import partial
+
+import re
+
+
+PKG  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # = handmake/gpt2/
+REPO = os.path.dirname(PKG)                                           # = handmake/
+
+default_config    = os.path.join(PKG, "configs", "gpt2-400m.json")    # 小文件,留在项目里
+default_ckpt_save = os.path.join(REPO, "..", "ckpts")                 # = /workspace/chenyu/code/ckpts(项目外)
 
 class RandomTokenDataset(Dataset):
-    """假数据:随机 token id,只用于验证 DDP 管线。
+    """GLM: 假数据:随机 token id,只用于验证 DDP 管线。
     之后把 __getitem__ 换成 memmap 读 train.bin 就是正式版。"""
 
     def __init__(self, n_samples, seq_len, vocab):
@@ -48,10 +56,6 @@ def get_lr(step, warmup_steps, total_steps, peak_lr):
     decay = 0.5 * (1 + math.cos(math.pi * t))          # 1 → 0
     return peak_lr * (0.1 + 0.9 * decay)               # 最低衰减到 10% 峰值
 
-
-
-
-
 def ddp_setup(rank, world_size):
     # os.environ["MASTER_ADDR"] = "localhost"
 
@@ -74,8 +78,24 @@ def prepare_dataloader(dataset, batch_size):
         drop_last = True,
     )
 
+def calc_grad_accum(batch_tokens, micro_batch, seq_len, world_size):
+    per_micro = micro_batch * seq_len * world_size
+    accum = max(1, (batch_tokens + per_micro // 2) // per_micro)
+    if accum * per_micro == batch_tokens:
+        return accum
+    else sys.exit(1)
+
+def prune_checkpoints(path, keep_last):
+    """GLM: 只保留步数最大的 keep_last 个 checkpoint,其余删除。keep_last <= 0 表示全部保留。"""
+    if keep_last <= 0:
+        return
+    steps = sorted(int(m.group(1)) for f in os.listdir(path)
+                   if (m := re.fullmatch(r"checkpoint_(\d+)\.pt", f)))
+    for s in steps[:-keep_last]:
+        os.remove(os.path.join(path, f"checkpoint_{s}.pt"))
+
 class Trainer:
-    def __init__(self, model, train_data, optimizer, gpu_id, save_every):
+    def __init__(self, model, train_data, optimizer, gpu_id, save_every, dtype="float32"):
         self.gpu_id = gpu_id
         self.model = model.to(gpu_id)
         self.train_data = train_data
@@ -83,24 +103,14 @@ class Trainer:
         self.save_every = save_every
 
         self.model = DDP(model, device_ids = [gpu_id]) # 将模型封装进GPU
-
-    # 检查是否多卡同步
-    # _run_step 里,loss.backward() 和 clip 之间插入
-    # def _check_grad_sync(self):
-    #     # 本 rank 的总梯度范数
-    #     total_norm = torch.norm(torch.stack(
-    #         [p.grad.norm() for p in self.model.parameters() if p.grad is not None]
-    #     )).to(self.gpu_id)
-
-    #     # all-reduce 拿各 rank 的值做对比:算 max 和 min
-    #     gmax = total_norm.clone(); dist.all_reduce(gmax, op=dist.ReduceOp.MAX)
-    #     gmin = total_norm.clone(); dist.all_reduce(gmin, op=dist.ReduceOp.MIN)
-
-    #     if self.gpu_id == 0:
-    #         print(f"grad norm min={gmin.item():.6f} max={gmax.item():.6f} "
-    #             f"{'SYNCED' if torch.allclose(gmin, gmax) else 'NOT SYNCED!'}")
+        if dtype == "bfloat16":
+            self.autocast = partial(torch.autocast, "cuda", dtype=torch.bfloat16)
+        elif dtype == "float32":
+            self.autocast = nullcontext       # 不开混合精度,行为和现在一样
+        else:
+            raise ValueError(f"不支持的 dtype: {dtype}")
     
-    def _save_checkpoint(self, step, epoch, path):
+    def _save_checkpoint(self, step, epoch, path, keep_last = 3):
         os.makedirs(path, exist_ok=True)
         ckp = {
             "model": self.model.module.state_dict(), # 模型 当前的参数状态
@@ -112,6 +122,7 @@ class Trainer:
         PATH = os.path.join(path, f"checkpoint_{step}.pt")
         torch.save(ckp, PATH)
         print(f"Step {step} | checkpoint saved at {PATH}", flush = True)
+        prune_checkpoints(path, keep_last)
 
     def _load_checkpoint(self, path):
         ckp = torch.load(path, map_location = "cpu")
@@ -121,7 +132,9 @@ class Trainer:
         for state in self.optimizer.state.values():
             for k,v in state.items():
                 if isinstance(v, torch.Tensor):
-                    v.to(self.gpu_id)
+                    state[k] = v.to(self.gpu_id)
+        st = next(iter(self.optimizer.state.values()))
+        print(f"[rank {self.gpu_id}] exp_avg on {st['exp_avg'].device}", flush=True)
 
         print(f"[rank {self.gpu_id}] resumed from {path} "
               f"(step {ckp['step']}, epoch {ckp['epoch']})", flush=True)
@@ -130,11 +143,10 @@ class Trainer:
     
     def _run_step(self, step, x):
         x = x.to(self.gpu_id, non_blocking= True)
-        output = self.model(x, labels = x)
-        loss = output[0]
+        with self.autocast():
+            output = self.model(x, labels = x)
+            loss = output[0]
         loss.backward()
-
-        # self._check_grad_sync()
 
         torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
         self.optimizer.step()
@@ -206,8 +218,10 @@ def main():
     weight_decay=t["weight_decay"],
     betas = (t["beta1"], t["beta2"]))
 
-    trainer = Trainer(model, loader, optimizer, local_rank, save_every = 500)
-    trainer.train(max_steps = 2000, peak_lr = t["max_lr"] , warmup = t["warmup_steps"], resume = args.resume, save_ckpt_path = args.save_ckpt_path)
+    trainer = Trainer(model, loader, optimizer, local_rank, save_every = 500,
+                    dtype = t.get("dtype", "float32"))
+    
+    trainer.train(max_steps = t["total_steps"], peak_lr = t["max_lr"] , warmup = t["warmup_steps"], resume = args.resume, save_ckpt_path = args.save_ckpt_path)
 
     destroy_process_group()
     
