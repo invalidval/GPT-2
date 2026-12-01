@@ -1,0 +1,31 @@
+{
+    "_comment": "GPT-2 small 的尺寸 + Qwen tokenizer。注意:词嵌入占 116.7M,合计约 202M 参数(按 124M 的叫法指的是不含这部分的主干规模)",
+    "nlayers": 12,
+    "n_ctx": 1024,
+    "d_model": 768,
+    "n_head": 12,
+    "vcb_sz": 151936,
+    "dropout": 0.0,
+    "scale": true,
+
+    "tokenizer": "Qwen/Qwen2.5-1.5B",
+    "eos_id": 151643,
+
+    "train": {
+        "total_steps": 15259,
+        "max_lr": 6e-4,
+        "min_lr": 6e-5,
+        "warmup_steps": 500,
+        "weight_decay": 0.1,
+        "beta1": 0.9,
+        "beta2": 0.95,
+        "grad_clip": 1.0,
+        "batch_tokens": 524288,
+        "seq_len": 1024,
+        "micro_batch": 16,
+        "save_every": 2000,
+        "keep_last": 3,
+        "val_every": 500,
+        "dtype": "bfloat16"
+    }
+}

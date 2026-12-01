@@ -1,8 +1,9 @@
 """13-gram 去污:删掉语料里与评测测试集有重叠的文档。
 
 判定方法与 GPT-3 / FineMath 一致:
-    文本切成小写的词(只保留字母和数字)。文档与任一评测集有 13 个连续的词相同,
-    整篇文档丢弃。
+    文本切成小写的词(去掉 LaTeX 命令,只保留字母和数字)。文档与任一评测集有 13 个连续的词
+    相同,且这段词里至少有 4 个英文单词,整篇文档丢弃。后一个条件用来排除公式、数列这类
+    通用片段造成的误报。
 
 用法(第 1 步只需要做一次):
     # 1. 下载评测集,建索引
@@ -28,7 +29,10 @@ from datasets import load_dataset
 from tqdm import tqdm
 
 NGRAM = 13
+MIN_WORDS = 4                                   # 一个 n-gram 至少要有这么多英文单词
+LATEX_RE = re.compile(r"\\[a-zA-Z]+")           # LaTeX 命令:\frac、\begin、\theta
 WORD_RE = re.compile(r"[a-z0-9]+")
+ENGLISH_RE = re.compile(r"[a-z]{2,}")           # 至少两个字母的纯字母单词
 
 DATA_ROOT = "/workspace/chenyu/code/data"
 DEFAULT_INDEX = os.path.join(DATA_ROOT, "decon", "eval_ngrams.txt")
@@ -57,15 +61,36 @@ QA_EVAL_SETS = [
      ["question", "choices"]),
     ("boolq", ["google/boolq"], None, "validation", ["passage", "question"]),
     ("triviaqa", ["mandarjoshi/trivia_qa"], "rc.nocontext", "validation", ["question"]),
-    ("nq_open", ["google-research-datasets/nq_open"], None, "validation", ["question", "answer"])
+    ("nq_open", ["google-research-datasets/nq_open"], "nq_open", "validation", ["question", "answer"]),
 ]
 
 _GRAMS = None      # 子进程通过 fork 继承,不用每个进程各自读一遍索引
 
 
+def words(text):
+    """切词:转小写,去掉 LaTeX 命令,只保留字母和数字。评测集和文档必须用同一种切法。"""
+    return WORD_RE.findall(LATEX_RE.sub(" ", text.lower()))
+
+
+def ngrams_from_words(ws):
+    """所有连续 NGRAM 个词的组合,只保留其中英文单词不少于 MIN_WORDS 个的。
+
+    公式和数列也能凑出 13 个连续的"词",比如 1 2 3 ... 13,或者单位矩阵。
+    它们不是题目本身,却会出现在大量正常的数学文档里,所以不算命中。
+    """
+    if len(ws) < NGRAM:
+        return
+    eng = [bool(ENGLISH_RE.fullmatch(w)) for w in ws]
+    c = sum(eng[:NGRAM])
+    for i in range(len(ws) - NGRAM + 1):
+        if c >= MIN_WORDS:
+            yield " ".join(ws[i:i + NGRAM])
+        if i + NGRAM < len(ws):
+            c += eng[i + NGRAM] - eng[i]
+
+
 def ngrams(text):
-    ws = WORD_RE.findall(text.lower())
-    return (" ".join(ws[i:i + NGRAM]) for i in range(len(ws) - NGRAM + 1))
+    return ngrams_from_words(words(text))
 
 
 def extract_text(ex, fields):
@@ -95,7 +120,7 @@ def load_eval_set(ids, config, split, tries=5):
             except Exception as e:        # 仓库名失效、config 不存在、限流、连接失败等
                 errors.append(f"{ds_id}: {type(e).__name__}: {str(e)[:150]}")
         if attempt < tries - 1:
-            wait = 15 * (attempt + 1)     # 15s、30s、45s、60s
+            wait = 30 * 2 ** attempt       # 30s、60s、120s、240s:镜像的限流窗口比较长
             print(f"    加载失败,{wait}s 后重试({attempt + 2}/{tries})", flush=True)
             time.sleep(wait)
     return None, errors
@@ -112,10 +137,10 @@ def add_eval_set(grams, entry):
     for ex in ds:
         text, miss = extract_text(ex, fields)
         missing |= set(miss)
-        ws = WORD_RE.findall(text.lower())
+        ws = words(text)
         n += 1
         n_words += len(ws)
-        grams.update(" ".join(ws[i:i + NGRAM]) for i in range(len(ws) - NGRAM + 1))
+        grams.update(ngrams_from_words(ws))
     if missing:
         cols = getattr(ds, "column_names", None) or (list(ds[0].keys()) if len(ds) else [])
         return f"字段不存在: {sorted(missing)}(实际字段: {cols})"
@@ -142,7 +167,7 @@ def build_index(index_path, with_qa=True):
             if why:
                 failed.append((entry[0], required, why))
                 print(f"  {entry[0]}: 失败({group}) -> {why}", flush=True)
-            time.sleep(5)      # 评测集之间隔一会儿,避免被镜像限流
+            time.sleep(10)     # 评测集之间隔一会儿,避免被镜像限流
 
     with open(tmp, "w") as f:
         for g in sorted(grams):

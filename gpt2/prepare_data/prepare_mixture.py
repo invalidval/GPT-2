@@ -26,9 +26,11 @@ from transformers import AutoTokenizer
 
 TOKENIZER = "Qwen/Qwen2.5-1.5B"       # 与 configs 里的 vcb_sz / eos_id 对应
 SEED = 42
-BATCH_DOCS = 1000        # 每攒够这么多文档 tokenize 一次
+BATCH_DOCS = 1000        # 每攒够这么多文档 tokenize 一次(开头几批更小,见 batch_size)
 FLUSH_BYTES = 64 << 20   # 每攒够 64MB 写一次盘
 REPORT_EVERY = 200_000_000
+DEFAULT_RATE = 0.25       # 还没有统计数据时,先按每 4 个字符 1 个 token 估计
+DEFAULT_LEN = 500         # 还没有统计数据时,先按每篇 500 个 token 估计
 
 
 class Source:
@@ -41,7 +43,10 @@ class Source:
             raise SystemExit(f"{name}: {path} 下没有 parquet 文件")
         random.Random(SEED).shuffle(self.files)
         self.docs = self._iter_docs()
-        self.tokens = 0
+        self.tokens = 0      # 已经分词的 token 数(含 EOS)
+        self.chars = 0       # 已经分词的字符数
+        self.n_docs = 0      # 已经分词的文档数
+        self.pending = 0     # 已经取出、还没分词的文档的字符数
         self.done = False
 
     def _iter_docs(self):
@@ -54,6 +59,15 @@ class Source:
         if doc is None:
             self.done = True
         return doc
+
+    def est_tokens(self):
+        """已有的 token 数,加上已取出但还没分词的文档的估计值。"""
+        rate = self.tokens / self.chars if self.chars else DEFAULT_RATE
+        return self.tokens + self.pending * rate
+
+    def doc_len(self):
+        """平均每篇多少 token。"""
+        return self.tokens / self.n_docs if self.n_docs else DEFAULT_LEN
 
 
 def parse_input(spec):
@@ -70,23 +84,22 @@ def parse_input(spec):
 
 
 def pick_source(sources, rng):
-    """选下一个取文档的来源:缺口越大(应得的份额减去已有的)被选中的概率越高。"""
+    """选下一个取文档的来源,让各来源的 token 占比趋近各自的份额,并且在整条数据里均匀散布。
+
+    每个来源的"缺口" = 按份额应得的 token 数 - 已有的 token 数(含还没分词的估计值),
+    再除以这个来源每篇的平均长度,换算成"还差几篇"。除以平均长度是关键:
+    否则长文档的来源会被取得偏多,按篇数是 9:1,按 token 就不是了。
+    取"还差篇数"最大的那个来源。加上一个 0 到 1 篇之间的随机量,取用顺序就是随机的,
+    同时任何来源最多只会超出份额不到一篇的量,不会出现连续多篇同一来源的成簇现象。
+    """
     active = [s for s in sources if not s.done]
     if not active:
         return None
-    total = sum(s.tokens for s in sources)
-    # +1 让一开始(还没有任何 token 时)的概率就按份额分配,而不是各来源均分
-    deficits = [s.share * (total + 1) - s.tokens for s in active]
-    if max(deficits) <= 0:               # 都已经达到份额:选超出得最少的那个
-        return min(active, key=lambda s: s.tokens / s.share)
-    deficits = [max(0.0, d) for d in deficits]
-    r = rng.random() * sum(deficits)
-    acc = 0.0
-    for s, d in zip(active, deficits):
-        acc += d
-        if r <= acc:
-            return s
-    return active[-1]
+    est = [s.est_tokens() for s in sources]
+    share_sum = sum(s.share for s in sources)
+    total = sum(est)
+    gap = {id(s): s.share / share_sum * total - e for s, e in zip(sources, est)}
+    return max(active, key=lambda s: gap[id(s)] / s.doc_len() + rng.random())
 
 
 class BinWriter:
@@ -136,10 +149,17 @@ def main():
     phase = "val" if val_max > 0 else "train"
     rng = random.Random(SEED)
     pending, owners = [], []          # 攒起来一起 tokenize 的文档,以及各自属于哪个来源
+    n_batches = 0
+
+    def batch_size():
+        """开头几批很小(25 篇起,逐批翻倍),尽快学到各来源"每个字符多少 token";
+        之后放大到 BATCH_DOCS。否则第一批 1000 篇全靠预设值估计,配比会偏。"""
+        return min(BATCH_DOCS, 25 * 2 ** n_batches)
 
     def emit():
-        nonlocal phase
-        for ids, s in zip(tok(pending, add_special_tokens=False)["input_ids"], owners):
+        nonlocal phase, n_batches
+        encoded = tok(pending, add_special_tokens=False)["input_ids"]
+        for ids, s, text in zip(encoded, owners, pending):
             if phase == "val" and writers["val"].tokens >= val_max:
                 phase = "train"
             ids = ids + [eos]
@@ -147,8 +167,12 @@ def main():
             writers[phase].tokens += len(ids)
             writers[phase].docs += 1
             s.tokens += len(ids)
+            s.chars += len(text)         # 之后用它估计"已取出、还没分词"的文档有多少 token
+            s.n_docs += 1
+            s.pending -= len(text)
         pending.clear()
         owners.clear()
+        n_batches += 1
 
     last_report = 0
     while not (phase == "train" and train_max and writers["train"].tokens >= train_max):
@@ -163,7 +187,8 @@ def main():
             continue
         pending.append(doc)
         owners.append(s)
-        if len(pending) == BATCH_DOCS:
+        s.pending += len(doc)
+        if len(pending) >= batch_size():
             emit()
             total = sum(x.tokens for x in sources)
             if total - last_report >= REPORT_EVERY:
