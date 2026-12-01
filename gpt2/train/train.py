@@ -83,7 +83,7 @@ def calc_grad_accum(batch_tokens, micro_batch, seq_len, world_size):
     accum = max(1, (batch_tokens + per_micro // 2) // per_micro)
     if accum * per_micro == batch_tokens:
         return accum
-    else sys.exit(1)
+    else: sys.exit(1)
 
 def prune_checkpoints(path, keep_last):
     """GLM: 只保留步数最大的 keep_last 个 checkpoint,其余删除。keep_last <= 0 表示全部保留。"""
@@ -141,45 +141,62 @@ class Trainer:
         return ckp["step"], ckp["epoch"]
         
     
-    def _run_step(self, step, x):
+    def _micro_step(self, x, sync):
         x = x.to(self.gpu_id, non_blocking= True)
         with self.autocast():
             output = self.model(x, labels = x)
             loss = output[0]
-        loss.backward()
+        loss = loss / self.grad_accum
 
-        torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
-        self.optimizer.step()
-        self.optimizer.zero_grad(set_to_none = True)
+        if sync:
+            loss.backward()
+        else:
+            with self.model.no_sync():
+                loss.backword()
 
-        return loss
+        return loss.detach()
 
-    
-    def train(self, max_steps, peak_lr = 6e-4, warmup = 200, resume = None, save_ckpt_path = "ckpt"):
-        self.model.train()
-        step = 0
-        epoch = 0
-        if resume:
-            step, epoch = self._load_checkpoint(resume)
-            step += 1
-        while step < max_steps:
-            for batch in self.train_data:
-                lr = get_lr(step, warmup, max_steps, peak_lr)
-                for g in self.optimizer.param_groups:
-                    g["lr"] = lr
-                loss = self._run_step(step, batch)
-
-                if self.gpu_id == 0 and step % 50 == 0:
-                    print(f"step {step:5d} | loss {loss.item():.4f} | lr {lr:.2e}")
-
-                if self.gpu_id == 0 and step % self.save_every == 0:
-                    self._save_checkpoint(step, epoch, save_ckpt_path)
-                step += 1
-                if step >= max_steps:
-                    break
-            
+    def _iter_batches(self, start_epoch = 0):
+        epoch = start_epoch
+        while True:
             self.train_data.sampler.set_epoch(epoch)
-            epoch += 1 # 过了一遍所有数据
+            for batch in self.train_data:
+                yield batch
+            self.epoch = epoch + 1
+            epoch += 1
+    
+    def train(self, max_steps, peak_lr = 6e-4, warmup = 200, resume = None, save_ckpt_path = "ckpt", grad_accum = 1, keep_last = 3):
+        self.model.train()
+        self.grad_accum = grad_accum
+        self.epoch = 0
+        step = 0
+        if resume:
+            step, self.epoch = self._load_checkpoint(resume)
+            step += 1
+
+        batches = self._iter_batches(self.epoch)
+
+        while step < max_steps:
+            lr = get_lr(step, warmup, max_steps, peak_lr)
+            for g in self.optimizer.param_groups:
+                g["lr"] = lr
+
+            # 一个 step = grad_accum 个 micro-batch,最后一个负责同步梯度
+            loss = None
+            for micro in range(grad_accum):
+                l = self._micro_step(next(batches), sync = (micro == grad_accum - 1))
+                loss = l if loss is None else loss + l
+
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+            self.optimizer.step()
+            self.optimizer.zero_grad(set_to_none = True)
+
+            if self.gpu_id == 0 and step % 50 == 0:
+                print(f"step {step:5d} | loss {loss.item():.4f} | lr {lr:.2e}")
+
+            if self.gpu_id == 0 and step % self.save_every == 0:
+                self._save_checkpoint(step, self.epoch, save_ckpt_path, keep_last)
+            step += 1
 
 def main():
 
@@ -208,20 +225,37 @@ def main():
                  d_model=cfg["d_model"], n_head=cfg["n_head"],
                  vcb_sz=cfg["vcb_sz"], dropout=cfg["dropout"],
                  scale=cfg["scale"])
-    dataset = RandomTokenDataset(n_samples=10_000, seq_len=256, vocab=cfg["vcb_sz"])
-
-    loader = prepare_dataloader(dataset, batch_size = 8)
 
     t = cfg["train"]
+    seq_len = t.get("seq_len", cfg["n_ctx"])
+    micro_batch = t.get("micro_batch", 8)
+    assert seq_len <= cfg["n_ctx"], f"seq_len({seq_len}) 不能超过模型的 n_ctx({cfg['n_ctx']})"
+    
+    grad_accum = calc_grad_accum(t["batch_tokens"], micro_batch, seq_len, world_size)
+
+    dataset = RandomTokenDataset(n_samples=10_000, seq_len=seq_len, vocab=cfg["vcb_sz"])
+
+    loader = prepare_dataloader(dataset, batch_size = micro_batch)    
 
     optimizer = torch.optim.AdamW(model.parameters(), lr = t["max_lr"],
     weight_decay=t["weight_decay"],
     betas = (t["beta1"], t["beta2"]))
 
-    trainer = Trainer(model, loader, optimizer, local_rank, save_every = 500,
-                    dtype = t.get("dtype", "float32"))
+    if local_rank == 0:
+        tokens_per_step = micro_batch * seq_len * world_size * grad_accum
+        print(f"每步 {micro_batch} × {seq_len} × {world_size} 卡 × 累积 {grad_accum} = "
+              f"{tokens_per_step} token;共 {t['total_steps']} 步 = "
+              f"{tokens_per_step * t['total_steps'] / 1e9:.2f}B token", flush=True)
+
+    trainer = Trainer(model, loader, optimizer, local_rank,
+                      save_every = t.get("save_every", 500),
+                      dtype = t.get("dtype", "float32"))
+
+    trainer.train(max_steps = t["total_steps"], peak_lr = t["max_lr"] ,
+                  warmup = t["warmup_steps"], resume = args.resume,
+                  save_ckpt_path = args.save_ckpt_path,
+                  grad_accum = grad_accum, keep_last = t.get("keep_last", 3))
     
-    trainer.train(max_steps = t["total_steps"], peak_lr = t["max_lr"] , warmup = t["warmup_steps"], resume = args.resume, save_ckpt_path = args.save_ckpt_path)
 
     destroy_process_group()
     
