@@ -1,0 +1,1216 @@
+(() => {
+  const PALETTE = [
+    "#2563eb", "#059669", "#d97706", "#dc2626",
+    "#7c3aed", "#0891b2", "#db2777", "#65a30d",
+  ];
+
+  const STATUS_META = {
+    running: { label: "进行中", cls: "status-running" },
+    planned: { label: "计划中", cls: "status-planned" },
+    completed: { label: "已完成", cls: "status-completed" },
+    paused: { label: "已暂停", cls: "status-paused" },
+    failed: { label: "失败", cls: "status-failed" },
+  };
+
+  const state = {
+    overview: null,
+    activeTab: "experiments",
+    statusFilter: "all",
+    selectedRuns: new Set(),
+    runSeriesCache: new Map(), // runId -> { series, ... }
+    activeTag: "train/loss",
+    smooth: 0.6,
+    showRaw: true,
+    logY: false,
+    zoomX: null, // [minStep, maxStep]
+    dragStartX: null,
+    dragCurrentX: null,
+    hoverStep: null,
+    plotBox: null,
+    countdown: 10,
+    refreshInterval: 10,
+    timerId: null,
+    selectedLog: "",
+    rawLogLines: [],
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtNum(n) {
+    if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+    return Number(n).toLocaleString("en-US");
+  }
+
+  function fmtTokens(n) {
+    if (!n) return "0";
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+    return String(n);
+  }
+
+  function fmtParams(n) {
+    if (!n) return "—";
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    return fmtNum(n);
+  }
+
+  function fmtBytes(b) {
+    if (!b) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0;
+    let v = b;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i++;
+    }
+    return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + " " + units[i];
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    const pad = (x) => String(x).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function fmtMetric(v, tag) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    if (tag && tag.includes("lr")) return v.toExponential(2);
+    if (tag && tag.includes("tokens_per_sec")) return fmtTokens(v) + "/s";
+    if (Math.abs(v) < 0.001 && v !== 0) return v.toExponential(2);
+    return Number(v).toFixed(4);
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
+  }
+
+  async function apiGet(url) {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function apiSend(url, method, body) {
+    const res = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function runColor(runId) {
+    const runs = state.overview?.runs || [];
+    const idx = runs.findIndex((r) => r.id === runId);
+    return PALETTE[(idx >= 0 ? idx : 0) % PALETTE.length];
+  }
+
+  // ==================== 数据拉取与渲染 ====================
+  async function loadOverview(silent = false) {
+    try {
+      const data = await apiGet("/api/overview");
+      state.overview = data;
+      state.refreshInterval = Number(data.server?.refresh_interval_sec || 10);
+      state.countdown = state.refreshInterval;
+
+      // 初次加载自动勾选有数据点的最新 2 条运行
+      if (state.selectedRuns.size === 0 && data.runs.length > 0) {
+        const withPoints = data.runs.filter((r) => r.point_count > 0);
+        const picks = (withPoints.length > 0 ? withPoints : data.runs).slice(0, 3);
+        picks.forEach((r) => state.selectedRuns.add(r.id));
+      }
+
+      renderTopbar();
+      renderKPIs();
+      renderExperiments();
+      renderRunsSidebar();
+      renderConfigsAndDatasets();
+      renderGpuAndPaths();
+      syncLogSelector();
+
+      if (state.activeTab === "metrics") {
+        await refreshSelectedRunSeries();
+      } else if (state.activeTab === "logs" && state.selectedLog) {
+        await loadLogContent();
+      }
+      if (!silent) showToast("数据已刷新");
+    } catch (err) {
+      if (!silent) showToast("刷新失败：" + err.message);
+    }
+  }
+
+  function renderTopbar() {
+    const srv = state.overview.server;
+    $("app-title").textContent = srv.title || "GPT-2 Pretrain Lab";
+    $("app-subtitle").textContent = srv.subtitle || "预训练实验看板";
+    document.title = `${srv.title || "GPT-2 Pretrain Lab"} · 实验看板`;
+
+    const lanUrl = srv.lan_ips && srv.lan_ips.length > 0
+      ? `http://${srv.lan_ips[0]}:${srv.port}`
+      : window.location.origin;
+    $("lan-url").textContent = lanUrl;
+    $("lan-pill").dataset.copy = lanUrl;
+
+    const tbLink = $("tb-external-link");
+    if (srv.tensorboard_url) {
+      tbLink.href = srv.tensorboard_url;
+      tbLink.classList.remove("hidden");
+    } else {
+      tbLink.classList.add("hidden");
+    }
+  }
+
+  function renderKPIs() {
+    const { experiments, runs, datasets, gpu } = state.overview;
+    const running = experiments.filter((e) => e.status === "running").length;
+    const done = experiments.filter((e) => e.status === "completed").length;
+    $("kpi-exps").textContent = String(experiments.length);
+    $("kpi-exps-sub").textContent = `进行中 ${running} · 已完成 ${done}`;
+
+    const activeRuns = runs.filter((r) => r.point_count > 0);
+    $("kpi-runs").textContent = `${activeRuns.length} / ${runs.length}`;
+    if (activeRuns.length > 0) {
+      const top = activeRuns[0];
+      const loss = top.latest?.["train/loss"]?.value;
+      $("kpi-runs-sub").textContent = `最新 ${top.name} · step ${fmtNum(top.max_step)}${loss !== undefined ? ` · loss ${loss.toFixed(3)}` : ""}`;
+    } else {
+      $("kpi-runs-sub").textContent = "等待训练写入 tfevents 或 log";
+    }
+
+    const totalTok = datasets.reduce((acc, d) => acc + (d.train_tokens || 0), 0);
+    $("kpi-datasets").textContent = String(datasets.length);
+    $("kpi-datasets-sub").textContent = datasets.length > 0
+      ? `累计 ${fmtTokens(totalTok)} train tokens`
+      : "当前目录未扫描到 meta.json";
+
+    if (gpu.available && gpu.gpus.length > 0) {
+      const idle = gpu.gpus.filter((g) => g.mem_used_mb < 2000).length;
+      const avgUtil = Math.round(gpu.gpus.reduce((a, g) => a + g.util_pct, 0) / gpu.gpus.length);
+      $("kpi-gpu").textContent = `${gpu.gpus.length} GPU`;
+      $("kpi-gpu-sub").textContent = `空闲 ${idle} 张 · 平均利用率 ${avgUtil}%`;
+    } else {
+      $("kpi-gpu").textContent = "无 GPU";
+      $("kpi-gpu-sub").textContent = "本地模式或未检测到 nvidia-smi";
+    }
+  }
+
+  // ==================== Tab 1: 实验卡片 ====================
+  function findMatchingRun(exp) {
+    const runs = state.overview.runs || [];
+    if (exp.tb_run_id) {
+      const exact = runs.find((r) => r.id === exp.tb_run_id);
+      if (exact) return exact;
+    }
+    if (exp.ckpt_group) {
+      const candidates = runs.filter((r) => r.name.startsWith(exp.ckpt_group + "/") || r.name === exp.ckpt_group);
+      const withPts = candidates.find((r) => r.point_count > 0);
+      if (withPts) return withPts;
+      if (candidates[0]) return candidates[0];
+    }
+    if (exp.log_file) {
+      const logRun = runs.find((r) => r.id === `log::${exp.log_file}`);
+      if (logRun) return logRun;
+    }
+    return null;
+  }
+
+  function renderExperiments() {
+    const { experiments, configs, datasets, checkpoints, server } = state.overview;
+    $("exp-file-hint").textContent = `持久化文件: ${server.paths.experiments_file}`;
+
+    const cfgMap = Object.fromEntries(configs.map((c) => [c.name, c]));
+    const dsMap = Object.fromEntries(datasets.map((d) => [d.name, d]));
+
+    const filtered = state.statusFilter === "all"
+      ? experiments
+      : experiments.filter((e) => e.status === state.statusFilter);
+
+    const container = $("experiments-list");
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div class="card section-card" style="text-align:center; padding:36px;">
+          <p class="empty-title">当前筛选下暂无实验记录</p>
+          <p class="empty-desc" style="margin:0 auto;">点击右上角「+ 记录实验」添加，所有记录会自动保存在云存储卷的 <code>experiments.json</code> 中。</p>
+        </div>`;
+      return;
+    }
+
+    container.innerHTML = filtered.map((exp) => {
+      const st = STATUS_META[exp.status] || { label: exp.status || "未知", cls: "" };
+      const cfg = cfgMap[exp.config_file];
+      const ds = dsMap[exp.dataset_pack];
+      const run = findMatchingRun(exp);
+      const ckpts = (exp.ckpt_group && checkpoints[exp.ckpt_group]) || [];
+
+      const totalSteps = cfg?.train?.total_steps || run?.meta?.total_steps || 0;
+      const curStep = run?.max_step || (ckpts[0]?.step || 0);
+      const pct = totalSteps > 0 ? Math.min(100, (curStep / totalSteps) * 100) : 0;
+
+      const trainLoss = run?.latest?.["train/loss"]?.value;
+      const valLoss = run?.latest?.["val/loss"]?.value;
+      const tokPerSec = run?.latest?.["train/tokens_per_sec"]?.value;
+      const curLr = run?.latest?.["train/lr"]?.value;
+
+      // 数据配比条：优先用真实 meta.json，否则用实验记录的手填配比
+      let mixList = [];
+      if (ds && ds.sources && ds.sources.length > 0) {
+        mixList = ds.sources.map((s, idx) => ({
+          label: `${s.name} (${fmtTokens(s.tokens)})`,
+          pct: +(s.ratio * 100).toFixed(1),
+          color: PALETTE[idx % PALETTE.length],
+        }));
+      } else if (Array.isArray(exp.data_mix) && exp.data_mix.length > 0) {
+        mixList = exp.data_mix.map((m, idx) => ({
+          label: m.label,
+          pct: Number(m.pct) || 0,
+          color: m.color || PALETTE[idx % PALETTE.length],
+        }));
+      }
+
+      const mixHtml = mixList.length > 0 ? `
+        <div class="mix-section">
+          <div class="progress-meta">
+            <span>数据配比 ${ds ? `<code class="mono">${escapeHtml(ds.name)}</code> · 实测 ${fmtTokens(ds.train_tokens)} train / ${fmtTokens(ds.val_tokens)} val` : (exp.dataset_pack ? `<code>${escapeHtml(exp.dataset_pack)}</code>` : "")}</span>
+            <span class="mono">${exp.target_tokens_b ? `目标 ${exp.target_tokens_b}B tokens` : ""}</span>
+          </div>
+          <div class="mix-bar">
+            ${mixList.map((m) => `<div style="width:${m.pct}%;background:${m.color}" title="${escapeHtml(m.label)}: ${m.pct}%"></div>`).join("")}
+          </div>
+          <div class="mix-legend">
+            ${mixList.map((m) => `<span class="mix-item"><span class="mix-swatch" style="background:${m.color}"></span>${escapeHtml(m.label)} <b class="mono">${m.pct}%</b></span>`).join("")}
+          </div>
+        </div>` : "";
+
+      const progressHtml = totalSteps > 0 ? `
+        <div class="progress-wrap">
+          <div class="progress-meta">
+            <span>训练进度 ${run ? `<span class="muted">(${escapeHtml(run.name)})</span>` : ""}</span>
+            <span class="mono">${fmtNum(curStep)} / ${fmtNum(totalSteps)} steps (${pct.toFixed(1)}%)</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" style="width:${pct.toFixed(2)}%"></div></div>
+        </div>` : "";
+
+      const evalEntries = Object.entries(exp.evals || {}).filter(([k]) => k);
+      const evalHtml = evalEntries.length > 0 ? `
+        <div>
+          <div class="mini-stat-label" style="margin-bottom:6px;">评测基准分数</div>
+          <div class="eval-grid">
+            ${evalEntries.map(([k, v]) => `
+              <div class="eval-cell">
+                <div class="eval-cell-name">${escapeHtml(k)}</div>
+                <div class="eval-cell-val mono">${v ? escapeHtml(v) : "—"}</div>
+              </div>`).join("")}
+          </div>
+        </div>` : "";
+
+      const paramSummary = cfg
+        ? `${cfg.nlayers}L × ${cfg.d_model}d × ${cfg.n_head}H · ${fmtParams(cfg.estimated_params)}`
+        : (exp.model_tag || "—");
+
+      const lrSummary = cfg?.train
+        ? `${Number(cfg.train.max_lr).toExponential(0)} → ${Number(cfg.train.min_lr || 0).toExponential(0)} · bs ${fmtTokens(cfg.train.batch_tokens)}`
+        : "—";
+
+      return `
+        <article class="exp-card">
+          <div class="exp-head">
+            <div>
+              <div class="exp-title-row">
+                <span class="badge ${st.cls}">${st.label}</span>
+                <h3 class="exp-title">${escapeHtml(exp.name)}</h3>
+                ${exp.model_tag ? `<span class="badge mono">${escapeHtml(exp.model_tag)}</span>` : ""}
+              </div>
+              <div class="muted" style="font-size:12px; margin-top:4px;">
+                创建于 ${escapeHtml(exp.created_at || "—")}
+                ${exp.config_file ? ` · 配置 <code>${escapeHtml(exp.config_file)}</code>` : ""}
+                ${ckpts.length > 0 ? ` · 最新 ckpt <code class="mono">${escapeHtml(ckpts[0].file)}</code> (${fmtBytes(ckpts[0].size_bytes)})` : ""}
+              </div>
+            </div>
+            <div class="exp-actions">
+              ${run ? `<button class="btn btn-sm btn-ghost" data-jump-run="${escapeHtml(run.id)}">查看曲线</button>` : ""}
+              ${exp.log_file ? `<button class="btn btn-sm btn-ghost" data-jump-log="${escapeHtml(exp.log_file)}">看日志</button>` : ""}
+              <button class="btn btn-sm btn-ghost" data-edit-exp="${escapeHtml(exp.id)}">编辑</button>
+              <button class="btn btn-sm btn-danger-ghost" data-del-exp="${escapeHtml(exp.id)}">删除</button>
+            </div>
+          </div>
+
+          <div class="exp-metrics-strip">
+            <div>
+              <div class="mini-stat-label">模型结构</div>
+              <div class="mini-stat-val mono">${escapeHtml(paramSummary)}</div>
+            </div>
+            <div>
+              <div class="mini-stat-label">学习率与 Batch</div>
+              <div class="mini-stat-val mono">${escapeHtml(lrSummary)}</div>
+            </div>
+            <div>
+              <div class="mini-stat-label">最新 Train Loss</div>
+              <div class="mini-stat-val mono">${trainLoss !== undefined ? trainLoss.toFixed(4) : "—"}</div>
+            </div>
+            <div>
+              <div class="mini-stat-label">最新 Val Loss</div>
+              <div class="mini-stat-val mono">${valLoss !== undefined ? valLoss.toFixed(4) : "—"}</div>
+            </div>
+            <div>
+              <div class="mini-stat-label">吞吐 / 当前 LR</div>
+              <div class="mini-stat-val mono">${tokPerSec ? fmtTokens(tokPerSec) + "/s" : (curLr !== undefined ? curLr.toExponential(2) : "—")}</div>
+            </div>
+          </div>
+
+          ${progressHtml}
+          ${mixHtml}
+
+          <div class="exp-body-grid ${evalHtml ? "" : "single-col"}">
+            <div>
+              ${exp.notes ? `<p class="exp-notes">${escapeHtml(exp.notes)}</p>` : `<p class="exp-notes muted">暂无实验说明。</p>`}
+              ${exp.command ? `
+                <div class="cmd-box mono">
+                  <span class="cmd-text">${escapeHtml(exp.command)}</span>
+                  <button class="btn btn-ghost cmd-copy-btn" data-copy-text="${escapeHtml(exp.command)}">复制</button>
+                </div>` : ""}
+            </div>
+            ${evalHtml}
+          </div>
+        </article>`;
+    }).join("");
+  }
+
+  // ==================== Tab 2: 实时曲线与 Canvas 绘图 ====================
+  function renderRunsSidebar() {
+    const runs = state.overview.runs || [];
+    const q = ($("run-search").value || "").trim().toLowerCase();
+    const filtered = q ? runs.filter((r) => r.name.toLowerCase().includes(q)) : runs;
+    $("runs-count").textContent = String(runs.length);
+
+    if (filtered.length === 0) {
+      $("runs-list").innerHTML = `<div class="muted" style="font-size:12px; padding:12px 4px;">未扫描到 tfevents 或训练日志。</div>`;
+      return;
+    }
+
+    $("runs-list").innerHTML = filtered.map((r) => {
+      const checked = state.selectedRuns.has(r.id);
+      const color = runColor(r.id);
+      const loss = r.latest?.["train/loss"]?.value;
+      const typeLabel = r.source_type === "tensorboard" ? "TB" : "LOG";
+      return `
+        <div class="run-item ${checked ? "selected" : ""}" data-toggle-run="${escapeHtml(r.id)}">
+          <span class="run-color" style="background:${color}"></span>
+          <div class="run-info">
+            <div class="run-name">${escapeHtml(r.name)}</div>
+            <div class="run-meta mono">
+              [${typeLabel}] ${r.point_count > 0 ? `step ${fmtNum(r.max_step)} · ${r.point_count} pts` : "暂无标量"}
+              ${loss !== undefined ? `<br/>loss ${loss.toFixed(4)} · ${fmtTime(r.updated_at)}` : `<br/>${fmtTime(r.updated_at)}`}
+            </div>
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  async function refreshSelectedRunSeries() {
+    const ids = Array.from(state.selectedRuns);
+    await Promise.all(ids.map(async (id) => {
+      try {
+        const res = await apiGet(`/api/run?id=${encodeURIComponent(id)}&max_points=1000`);
+        state.runSeriesCache.set(id, res);
+      } catch {
+        // ignore missing
+      }
+    }));
+
+    // 收集所有可用 tag
+    const tagSet = new Set();
+    ids.forEach((id) => {
+      const entry = state.runSeriesCache.get(id);
+      if (entry && entry.series) {
+        Object.keys(entry.series).forEach((t) => tagSet.add(t));
+      }
+    });
+    const preferredOrder = ["train/loss", "val/loss", "train/lr", "train/grad_norm", "train/tokens_per_sec"];
+    const tags = Array.from(tagSet).sort((a, b) => {
+      const ia = preferredOrder.indexOf(a);
+      const ib = preferredOrder.indexOf(b);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a.localeCompare(b);
+    });
+
+    if (tags.length > 0 && !tags.includes(state.activeTag)) {
+      state.activeTag = tags[0];
+    }
+
+    $("tag-pills").innerHTML = tags.length > 0
+      ? tags.map((t) => `<button class="chip ${t === state.activeTag ? "active" : ""}" data-select-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join("")
+      : `<span class="muted" style="font-size:12px;">等待指标数据...</span>`;
+
+    drawChart();
+    renderSeriesStats();
+  }
+
+  function applyEma(points, weight) {
+    if (!weight || weight <= 0) return points.map((p) => p.value);
+    let last = points[0].value;
+    return points.map((p, idx) => {
+      if (idx === 0) return last;
+      last = last * weight + (1 - weight) * p.value;
+      return last;
+    });
+  }
+
+  function getActiveSeriesList() {
+    const runs = state.overview?.runs || [];
+    const out = [];
+    for (const id of state.selectedRuns) {
+      const cached = state.runSeriesCache.get(id);
+      const pts = cached?.series?.[state.activeTag];
+      if (!pts || pts.length === 0) continue;
+      const meta = runs.find((r) => r.id === id);
+      const smoothed = applyEma(pts, state.smooth);
+      out.push({
+        id,
+        name: meta ? meta.name : id,
+        color: runColor(id),
+        points: pts,
+        smoothed,
+      });
+    }
+    return out;
+  }
+
+  function drawChart() {
+    const canvas = $("metrics-canvas");
+    const wrap = $("canvas-wrap");
+    const emptyEl = $("chart-empty");
+    const seriesList = getActiveSeriesList();
+
+    const dpr = window.devicePixelRatio || 1;
+    const width = wrap.clientWidth;
+    const height = wrap.clientHeight;
+    if (!width || !height) return;
+
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const styles = getComputedStyle(document.documentElement);
+    const bgColor = styles.getPropertyValue("--surface-subtle").trim() || "#f9fafb";
+    const gridColor = styles.getPropertyValue("--border").trim() || "#e5e7eb";
+    const textColor = styles.getPropertyValue("--text-muted").trim() || "#6b7280";
+
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, width, height);
+
+    if (seriesList.length === 0) {
+      emptyEl.classList.remove("hidden");
+      state.plotBox = null;
+      return;
+    }
+    emptyEl.classList.add("hidden");
+
+    const pad = { top: 20, right: 24, bottom: 38, left: 66 };
+    const pw = width - pad.left - pad.right;
+    const ph = height - pad.top - pad.bottom;
+
+    // 计算坐标范围
+    let xMin = Infinity, xMax = -Infinity;
+    let yMin = Infinity, yMax = -Infinity;
+
+    for (const s of seriesList) {
+      for (let i = 0; i < s.points.length; i++) {
+        const step = s.points[i].step;
+        if (state.zoomX && (step < state.zoomX[0] || step > state.zoomX[1])) continue;
+        if (step < xMin) xMin = step;
+        if (step > xMax) xMax = step;
+        const vals = state.showRaw ? [s.points[i].value, s.smoothed[i]] : [s.smoothed[i]];
+        for (const v of vals) {
+          if (state.logY && v <= 0) continue;
+          const tv = state.logY ? Math.log10(v) : v;
+          if (tv < yMin) yMin = tv;
+          if (tv > yMax) yMax = tv;
+        }
+      }
+    }
+
+    if (!Number.isFinite(xMin) || !Number.isFinite(yMin)) {
+      state.zoomX = null;
+      return drawChart();
+    }
+    if (xMin === xMax) { xMin -= 1; xMax += 1; }
+    if (yMin === yMax) { yMin -= 0.5; yMax += 0.5; }
+    const yPad = (yMax - yMin) * 0.08;
+    yMin -= yPad;
+    yMax += yPad;
+
+    const xToPx = (x) => pad.left + ((x - xMin) / (xMax - xMin)) * pw;
+    const yToPx = (v) => {
+      const tv = state.logY ? Math.log10(Math.max(1e-12, v)) : v;
+      return pad.top + ph - ((tv - yMin) / (yMax - yMin)) * ph;
+    };
+
+    state.plotBox = { pad, pw, ph, xMin, xMax, yMin, yMax, xToPx, yToPx };
+
+    // 网格与坐标刻度
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.font = `11px ${styles.getPropertyValue("--font-mono").trim() || "monospace"}`;
+    ctx.fillStyle = textColor;
+
+    const yTicks = 5;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= yTicks; i++) {
+      const t = yMin + (i / yTicks) * (yMax - yMin);
+      const py = pad.top + ph - (i / yTicks) * ph;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, py);
+      ctx.lineTo(pad.left + pw, py);
+      ctx.stroke();
+      const rawVal = state.logY ? Math.pow(10, t) : t;
+      ctx.fillText(fmtMetric(rawVal, state.activeTag), pad.left - 8, py);
+    }
+
+    const xTicks = 6;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let i = 0; i <= xTicks; i++) {
+      const xv = xMin + (i / xTicks) * (xMax - xMin);
+      const px = pad.left + (i / xTicks) * pw;
+      ctx.beginPath();
+      ctx.moveTo(px, pad.top);
+      ctx.lineTo(px, pad.top + ph);
+      ctx.stroke();
+      ctx.fillText(fmtNum(Math.round(xv)), px, pad.top + ph + 8);
+    }
+
+    // 裁剪绘图区域
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.left, pad.top, pw, ph);
+    ctx.clip();
+
+    for (const s of seriesList) {
+      // 原值浅色折线
+      if (state.showRaw && state.smooth > 0) {
+        ctx.beginPath();
+        ctx.strokeStyle = s.color;
+        ctx.globalAlpha = 0.24;
+        ctx.lineWidth = 1.2;
+        let started = false;
+        for (let i = 0; i < s.points.length; i++) {
+          const v = s.points[i].value;
+          if (state.logY && v <= 0) continue;
+          const px = xToPx(s.points[i].step);
+          const py = yToPx(v);
+          if (!started) { ctx.moveTo(px, py); started = true; }
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      // 平滑主折线
+      ctx.beginPath();
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 2.2;
+      let started = false;
+      for (let i = 0; i < s.points.length; i++) {
+        const v = s.smoothed[i];
+        if (state.logY && v <= 0) continue;
+        const px = xToPx(s.points[i].step);
+        const py = yToPx(v);
+        if (!started) { ctx.moveTo(px, py); started = true; }
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+
+    // 拖拽缩放高亮框
+    if (state.dragStartX !== null && state.dragCurrentX !== null) {
+      const x1 = Math.min(state.dragStartX, state.dragCurrentX);
+      const x2 = Math.max(state.dragStartX, state.dragCurrentX);
+      ctx.fillStyle = "rgba(37, 99, 235, 0.14)";
+      ctx.fillRect(x1, pad.top, x2 - x1, ph);
+      ctx.strokeStyle = "rgba(37, 99, 235, 0.6)";
+      ctx.strokeRect(x1, pad.top, x2 - x1, ph);
+    }
+
+    // 悬浮十字线与圆点
+    if (state.hoverStep !== null) {
+      const hx = xToPx(state.hoverStep);
+      ctx.strokeStyle = textColor;
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, pad.top);
+      ctx.lineTo(hx, pad.top + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const s of seriesList) {
+        const idx = findNearestIdx(s.points, state.hoverStep);
+        if (idx === -1) continue;
+        const py = yToPx(s.smoothed[idx]);
+        const px = xToPx(s.points[idx].step);
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(px, py, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function findNearestIdx(points, targetStep) {
+    if (!points.length) return -1;
+    let lo = 0, hi = points.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (points[mid].step < targetStep) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && Math.abs(points[lo - 1].step - targetStep) < Math.abs(points[lo].step - targetStep)) {
+      return lo - 1;
+    }
+    return lo;
+  }
+
+  function renderSeriesStats() {
+    const list = getActiveSeriesList();
+    const box = $("series-stats");
+    if (list.length === 0) {
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = list.map((s) => {
+      const last = s.points[s.points.length - 1];
+      let minVal = Infinity, minStep = 0;
+      for (const p of s.points) {
+        if (p.value < minVal) { minVal = p.value; minStep = p.step; }
+      }
+      return `
+        <div class="stat-card">
+          <div class="stat-card-head">
+            <span class="run-color" style="background:${s.color}; margin-top:0"></span>
+            <span>${escapeHtml(s.name)}</span>
+          </div>
+          <div class="stat-kv mono">
+            <div><span class="muted" style="display:block;font-size:11px;">最新 Step</span><b>${fmtNum(last.step)}</b></div>
+            <div><span class="muted" style="display:block;font-size:11px;">最新值</span><b>${fmtMetric(last.value, state.activeTag)}</b></div>
+            <div><span class="muted" style="display:block;font-size:11px;">历史最低</span><b>${fmtMetric(minVal, state.activeTag)}</b> <span class="muted" style="font-size:10px;">@${fmtNum(minStep)}</span></div>
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  // ==================== Tab 3: 配置与数据包 ====================
+  function renderConfigsAndDatasets() {
+    const { configs, datasets } = state.overview;
+    const tbody = $("configs-tbody");
+    if (configs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" class="muted">未在配置目录找到 *.json 文件。</td></tr>`;
+    } else {
+      tbody.innerHTML = configs.map((c) => {
+        const t = c.train || {};
+        return `
+          <tr>
+            <td>
+              <b class="mono">${escapeHtml(c.name)}</b>
+              ${c.comment ? `<div class="muted" style="font-size:11.5px; white-space:normal; max-width:300px;">${escapeHtml(c.comment)}</div>` : ""}
+            </td>
+            <td class="mono">${c.nlayers}L × ${c.d_model}d × ${c.n_head}H</td>
+            <td class="mono">${fmtNum(c.vcb_sz)} / ${c.n_ctx}</td>
+            <td class="mono"><b>${fmtParams(c.estimated_params)}</b></td>
+            <td class="mono">${t.max_lr ? Number(t.max_lr).toExponential(1) : "—"} / ${t.min_lr ? Number(t.min_lr).toExponential(1) : "—"}</td>
+            <td class="mono">${fmtNum(t.warmup_steps)} / ${fmtNum(t.total_steps)}</td>
+            <td class="mono">${fmtNum(t.batch_tokens)} (mb=${t.micro_batch ?? "—"})</td>
+            <td class="mono"><b>${fmtTokens(c.total_tokens)}</b></td>
+            <td><span class="badge mono">${escapeHtml(t.dtype || "fp32")}</span></td>
+          </tr>`;
+      }).join("");
+    }
+
+    const dsGrid = $("datasets-grid");
+    if (datasets.length === 0) {
+      dsGrid.innerHTML = `<div class="muted">未扫描到数据包 <code>meta.json</code>（在云端运行时会自动显示 <code>bin-8b</code>、<code>bin-34b</code>、<code>bin-34b-math</code> 等）。</div>`;
+    } else {
+      dsGrid.innerHTML = datasets.map((d) => `
+        <div class="dataset-card">
+          <div class="dataset-head">
+            <span class="dataset-name mono">${escapeHtml(d.name)}</span>
+            <span class="badge mono">${fmtBytes(d.train_bytes + d.val_bytes)}</span>
+          </div>
+          <div class="muted mono" style="font-size:12px; margin-bottom:10px;">
+            train ${fmtTokens(d.train_tokens)} · val ${fmtTokens(d.val_tokens)} · ${escapeHtml(d.tokenizer)} · 更新 ${fmtTime(d.updated_at)}
+          </div>
+          <div class="mix-bar">
+            ${d.sources.map((s, idx) => `<div style="width:${(s.ratio * 100).toFixed(1)}%;background:${PALETTE[idx % PALETTE.length]}"></div>`).join("")}
+          </div>
+          <div class="mix-legend">
+            ${d.sources.map((s, idx) => `
+              <span class="mix-item">
+                <span class="mix-swatch" style="background:${PALETTE[idx % PALETTE.length]}"></span>
+                ${escapeHtml(s.name)} <b class="mono">${(s.ratio * 100).toFixed(1)}%</b> (${fmtTokens(s.tokens)})
+                ${s.exhausted ? `<span class="badge status-paused">已耗尽</span>` : ""}
+              </span>`).join("")}
+          </div>
+        </div>`).join("");
+    }
+  }
+
+  // ==================== Tab 4: GPU、日志与路径 ====================
+  function renderGpuAndPaths() {
+    const { gpu, server } = state.overview;
+    const gpuGrid = $("gpu-grid");
+    $("gpu-updated-at").textContent = gpu.available
+      ? `最近采样：${fmtTime(gpu.checked_at)} · 主机 ${server.hostname}`
+      : `当前主机（${server.hostname}）未检测到 nvidia-smi`;
+
+    if (!gpu.available || gpu.gpus.length === 0) {
+      gpuGrid.innerHTML = `<div class="muted">当前环境无 NVIDIA GPU；部署到 GPU 服务器云卷后会自动显示每张卡的显存、利用率与温度。</div>`;
+    } else {
+      gpuGrid.innerHTML = gpu.gpus.map((g) => {
+        const memGb = (g.mem_used_mb / 1024).toFixed(1);
+        const totGb = (g.mem_total_mb / 1024).toFixed(0);
+        const fillColor = g.mem_pct > 85 ? "var(--danger)" : (g.mem_pct > 40 ? "var(--warn)" : "var(--ok)");
+        return `
+          <div class="gpu-card">
+            <div class="gpu-head">
+              <span class="mono">GPU ${g.index} · ${escapeHtml(g.name)}</span>
+              <span class="mono">${g.temp_c}°C</span>
+            </div>
+            <div class="progress-meta mono">
+              <span>显存 ${memGb} / ${totGb} GB (${g.mem_pct}%)</span>
+              <span>算力 ${g.util_pct}%</span>
+            </div>
+            <div class="progress-bar">
+              <div class="progress-fill" style="width:${g.mem_pct}%; background:${fillColor}"></div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    const labels = {
+      configs_dir: "模型配置目录 (configs_dir)",
+      data_dir: "数据包根目录 (data_dir)",
+      ckpt_dir: "Checkpoint & TB 目录 (ckpt_dir)",
+      logs_dir: "日志目录 (logs_dir)",
+      experiments_file: "实验记录文件 (experiments_file)",
+    };
+    $("paths-grid").innerHTML = Object.entries(server.paths || {}).map(([k, v]) => `
+      <div class="path-row">
+        <span class="path-key">${labels[k] || k}</span>
+        <span>${escapeHtml(v)}</span>
+      </div>`).join("");
+  }
+
+  function syncLogSelector() {
+    const logs = state.overview.logs || [];
+    const sel = $("log-select");
+    const prev = state.selectedLog || sel.value;
+    if (logs.length === 0) {
+      sel.innerHTML = `<option value="">(未找到 *.log)</option>`;
+      state.selectedLog = "";
+      return;
+    }
+    sel.innerHTML = logs.map((l) => `<option value="${escapeHtml(l.name)}">${escapeHtml(l.name)} (${fmtBytes(l.size_bytes)})</option>`).join("");
+    if (prev && logs.some((l) => l.name === prev)) {
+      sel.value = prev;
+      state.selectedLog = prev;
+    } else {
+      state.selectedLog = logs[0].name;
+      sel.value = state.selectedLog;
+    }
+  }
+
+  async function loadLogContent() {
+    if (!state.selectedLog) {
+      $("log-viewer").textContent = "未找到日志文件。";
+      return;
+    }
+    const lines = $("log-lines").value || 150;
+    try {
+      const data = await apiGet(`/api/log?name=${encodeURIComponent(state.selectedLog)}&lines=${lines}`);
+      state.rawLogLines = data.lines || [];
+      $("log-path-label").textContent = `${data.path} · ${fmtBytes(data.size_bytes)} · 更新于 ${fmtTime(data.updated_at)}`;
+      renderFilteredLog();
+    } catch (err) {
+      $("log-viewer").textContent = "读取日志失败：" + err.message;
+    }
+  }
+
+  function renderFilteredLog() {
+    const kw = ($("log-filter").value || "").trim().toLowerCase();
+    const lines = kw
+      ? state.rawLogLines.filter((l) => l.toLowerCase().includes(kw))
+      : state.rawLogLines;
+    const viewer = $("log-viewer");
+    viewer.textContent = lines.length > 0 ? lines.join("\n") : "(无匹配日志行)";
+    viewer.scrollTop = viewer.scrollHeight;
+  }
+
+  // ==================== 实验弹窗 CRUD ====================
+  function populateModalSelects(exp) {
+    const { configs, datasets, runs, logs } = state.overview;
+    const fill = (id, opts, current) => {
+      const el = $(id);
+      const list = [{ value: "", label: "（不绑定）" }, ...opts];
+      if (current && !list.some((o) => o.value === current)) {
+        list.push({ value: current, label: `${current}（自定义）` });
+      }
+      el.innerHTML = list.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("");
+      el.value = current || "";
+    };
+    fill("f-config", configs.map((c) => ({ value: c.name, label: `${c.name} (${fmtParams(c.estimated_params)})` })), exp?.config_file);
+    fill("f-dataset", datasets.map((d) => ({ value: d.name, label: `${d.name} (${fmtTokens(d.train_tokens)})` })), exp?.dataset_pack);
+    fill("f-run", runs.map((r) => ({ value: r.id, label: `[${r.source_type === "tensorboard" ? "TB" : "LOG"}] ${r.name}` })), exp?.tb_run_id);
+    fill("f-log-file", logs.map((l) => ({ value: l.name, label: l.name })), exp?.log_file);
+  }
+
+  function openExpModal(exp = null) {
+    populateModalSelects(exp);
+    $("modal-title").textContent = exp ? "编辑实验记录" : "记录新实验";
+    $("f-id").value = exp?.id || "";
+    $("f-name").value = exp?.name || "";
+    $("f-status").value = exp?.status || "running";
+    $("f-model-tag").value = exp?.model_tag || "";
+    $("f-ckpt-group").value = exp?.ckpt_group || "";
+    $("f-target-tokens").value = exp?.target_tokens_b ?? "";
+    $("f-command").value = exp?.command || "";
+    $("f-notes").value = exp?.notes || "";
+    $("f-mix").value = (exp?.data_mix || []).map((m) => `${m.label}:${m.pct}`).join("\n");
+
+    document.querySelectorAll("[data-eval]").forEach((inp) => {
+      const k = inp.dataset.eval;
+      inp.value = exp?.evals?.[k] || "";
+    });
+    $("exp-modal").classList.remove("hidden");
+    $("f-name").focus();
+  }
+
+  function closeExpModal() {
+    $("exp-modal").classList.add("hidden");
+  }
+
+  async function saveExpForm(e) {
+    e.preventDefault();
+    const mixLines = ($("f-mix").value || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    const data_mix = mixLines.map((line, idx) => {
+      const parts = line.split(/[:：]/);
+      const label = (parts[0] || "").trim();
+      const pct = parseFloat(parts[1] || "0") || 0;
+      return { label, pct, color: PALETTE[idx % PALETTE.length] };
+    }).filter((m) => m.label);
+
+    const evals = {};
+    document.querySelectorAll("[data-eval]").forEach((inp) => {
+      evals[inp.dataset.eval] = inp.value.trim();
+    });
+
+    const existing = (state.overview?.experiments || []).find((x) => x.id === $("f-id").value);
+    const payload = {
+      id: $("f-id").value || undefined,
+      name: $("f-name").value.trim(),
+      status: $("f-status").value,
+      model_tag: $("f-model-tag").value.trim(),
+      config_file: $("f-config").value,
+      dataset_pack: $("f-dataset").value,
+      tb_run_id: $("f-run").value,
+      ckpt_group: $("f-ckpt-group").value.trim(),
+      log_file: $("f-log-file").value,
+      target_tokens_b: $("f-target-tokens").value ? parseFloat($("f-target-tokens").value) : null,
+      data_mix,
+      command: $("f-command").value.trim(),
+      evals,
+      notes: $("f-notes").value.trim(),
+      created_at: existing?.created_at || undefined,
+    };
+
+    try {
+      await apiSend("/api/experiments", "POST", payload);
+      closeExpModal();
+      await loadOverview(true);
+      showToast("实验记录已写入云存储卷");
+    } catch (err) {
+      showToast("保存失败：" + err.message);
+    }
+  }
+
+  // ==================== 事件绑定 ====================
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${tab}`));
+    if (tab === "metrics") {
+      refreshSelectedRunSeries();
+    } else if (tab === "logs") {
+      loadLogContent();
+    }
+  }
+
+  function bindEvents() {
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    $("status-filters").addEventListener("click", (e) => {
+      const btn = e.target.closest(".chip");
+      if (!btn) return;
+      state.statusFilter = btn.dataset.status;
+      document.querySelectorAll("#status-filters .chip").forEach((c) => c.classList.toggle("active", c === btn));
+      renderExperiments();
+    });
+
+    $("experiments-list").addEventListener("click", async (e) => {
+      const copyBtn = e.target.closest("[data-copy-text]");
+      if (copyBtn) {
+        navigator.clipboard?.writeText(copyBtn.dataset.copyText);
+        showToast("已复制启动命令");
+        return;
+      }
+      const jumpRun = e.target.closest("[data-jump-run]");
+      if (jumpRun) {
+        state.selectedRuns.clear();
+        state.selectedRuns.add(jumpRun.dataset.jumpRun);
+        renderRunsSidebar();
+        switchTab("metrics");
+        return;
+      }
+      const jumpLog = e.target.closest("[data-jump-log]");
+      if (jumpLog) {
+        state.selectedLog = jumpLog.dataset.jumpLog;
+        $("log-select").value = state.selectedLog;
+        switchTab("logs");
+        return;
+      }
+      const editBtn = e.target.closest("[data-edit-exp]");
+      if (editBtn) {
+        const exp = state.overview.experiments.find((x) => x.id === editBtn.dataset.editExp);
+        if (exp) openExpModal(exp);
+        return;
+      }
+      const delBtn = e.target.closest("[data-del-exp]");
+      if (delBtn) {
+        const id = delBtn.dataset.delExp;
+        if (!confirm("确定删除这条实验记录？删除会同步更新云存储卷中的 experiments.json。")) return;
+        try {
+          await apiSend(`/api/experiments/${encodeURIComponent(id)}`, "DELETE");
+          await loadOverview(true);
+          showToast("已删除实验记录");
+        } catch (err) {
+          showToast("删除失败：" + err.message);
+        }
+      }
+    });
+
+    $("runs-list").addEventListener("click", (e) => {
+      const item = e.target.closest("[data-toggle-run]");
+      if (!item) return;
+      const id = item.dataset.toggleRun;
+      if (state.selectedRuns.has(id)) state.selectedRuns.delete(id);
+      else state.selectedRuns.add(id);
+      state.zoomX = null;
+      renderRunsSidebar();
+      refreshSelectedRunSeries();
+    });
+
+    $("run-search").addEventListener("input", renderRunsSidebar);
+
+    $("tag-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-select-tag]");
+      if (!btn) return;
+      state.activeTag = btn.dataset.selectTag;
+      state.zoomX = null;
+      document.querySelectorAll("#tag-pills .chip").forEach((c) => c.classList.toggle("active", c === btn));
+      drawChart();
+      renderSeriesStats();
+    });
+
+    $("smooth-slider").addEventListener("input", (e) => {
+      state.smooth = parseFloat(e.target.value);
+      $("smooth-val").textContent = state.smooth.toFixed(2);
+      drawChart();
+    });
+
+    $("toggle-raw").addEventListener("change", (e) => {
+      state.showRaw = e.target.checked;
+      drawChart();
+    });
+
+    $("toggle-log-y").addEventListener("change", (e) => {
+      state.logY = e.target.checked;
+      drawChart();
+    });
+
+    $("btn-reset-zoom").addEventListener("click", () => {
+      state.zoomX = null;
+      drawChart();
+    });
+
+    $("btn-export-png").addEventListener("click", () => {
+      const link = document.createElement("a");
+      link.download = `${state.activeTag.replace(/\W+/g, "_")}.png`;
+      link.href = $("metrics-canvas").toDataURL("image/png");
+      link.click();
+    });
+
+    // Canvas 悬浮与拖拽缩放
+    const canvas = $("metrics-canvas");
+    canvas.addEventListener("mousedown", (e) => {
+      if (!state.plotBox) return;
+      const rect = canvas.getBoundingClientRect();
+      state.dragStartX = e.clientX - rect.left;
+      state.dragCurrentX = state.dragStartX;
+    });
+
+    canvas.addEventListener("mousemove", (e) => {
+      if (!state.plotBox) return;
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const { pad, pw, xMin, xMax } = state.plotBox;
+
+      if (state.dragStartX !== null) {
+        state.dragCurrentX = Math.max(pad.left, Math.min(pad.left + pw, mx));
+        drawChart();
+        return;
+      }
+
+      if (mx < pad.left || mx > pad.left + pw) {
+        state.hoverStep = null;
+        $("chart-tooltip").classList.add("hidden");
+        drawChart();
+        return;
+      }
+
+      const step = xMin + ((mx - pad.left) / pw) * (xMax - xMin);
+      state.hoverStep = step;
+      drawChart();
+
+      const list = getActiveSeriesList();
+      const rows = list.map((s) => {
+        const idx = findNearestIdx(s.points, step);
+        if (idx === -1) return "";
+        const pt = s.points[idx];
+        return `<div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
+          <span style="width:8px;height:8px;border-radius:2px;background:${s.color};flex-shrink:0"></span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px;">${escapeHtml(s.name)}</span>
+          <b class="mono">${fmtMetric(s.smoothed[idx], state.activeTag)}</b>
+          ${state.smooth > 0 ? `<span class="mono" style="opacity:.65;font-size:11px;">(${fmtMetric(pt.value, state.activeTag)})</span>` : ""}
+        </div>`;
+      }).join("");
+
+      const tip = $("chart-tooltip");
+      tip.innerHTML = `<div class="mono" style="font-size:11px;opacity:.75;">Step ~${fmtNum(Math.round(step))} · ${escapeHtml(state.activeTag)}</div>${rows}`;
+      tip.classList.remove("hidden");
+      const tipW = tip.offsetWidth || 210;
+      const left = mx + 14 + tipW > rect.width ? mx - tipW - 14 : mx + 14;
+      const top = Math.max(10, Math.min(rect.height - tip.offsetHeight - 10, my - 12));
+      tip.style.left = left + "px";
+      tip.style.top = top + "px";
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (state.dragStartX !== null && state.dragCurrentX !== null && state.plotBox) {
+        const { pad, pw, xMin, xMax } = state.plotBox;
+        const x1 = Math.max(pad.left, Math.min(state.dragStartX, state.dragCurrentX));
+        const x2 = Math.min(pad.left + pw, Math.max(state.dragStartX, state.dragCurrentX));
+        if (x2 - x1 > 16) {
+          const s1 = xMin + ((x1 - pad.left) / pw) * (xMax - xMin);
+          const s2 = xMin + ((x2 - pad.left) / pw) * (xMax - xMin);
+          state.zoomX = [s1, s2];
+        }
+      }
+      state.dragStartX = null;
+      state.dragCurrentX = null;
+      drawChart();
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      state.hoverStep = null;
+      $("chart-tooltip").classList.add("hidden");
+      drawChart();
+    });
+
+    canvas.addEventListener("dblclick", () => {
+      state.zoomX = null;
+      drawChart();
+    });
+
+    window.addEventListener("resize", () => {
+      if (state.activeTab === "metrics") drawChart();
+    });
+
+    // 日志控件
+    $("log-select").addEventListener("change", (e) => {
+      state.selectedLog = e.target.value;
+      loadLogContent();
+    });
+    $("log-lines").addEventListener("change", loadLogContent);
+    $("log-filter").addEventListener("input", renderFilteredLog);
+    $("btn-reload-log").addEventListener("click", loadLogContent);
+
+    // 顶部按钮
+    $("btn-refresh").addEventListener("click", () => loadOverview(false));
+    $("btn-new-exp").addEventListener("click", () => openExpModal(null));
+    $("modal-close").addEventListener("click", closeExpModal);
+    $("modal-cancel").addEventListener("click", closeExpModal);
+    $("exp-modal").addEventListener("click", (e) => {
+      if (e.target === $("exp-modal")) closeExpModal();
+    });
+    $("exp-form").addEventListener("submit", saveExpForm);
+
+    $("lan-pill").addEventListener("click", () => {
+      const url = $("lan-pill").dataset.copy || window.location.origin;
+      navigator.clipboard?.writeText(url);
+      showToast("已复制访问地址：" + url);
+    });
+
+    // 主题切换
+    const applyTheme = (theme) => {
+      document.documentElement.dataset.theme = theme;
+      $("btn-theme").textContent = theme === "dark" ? "亮色" : "暗色";
+      localStorage.setItem("pretrain-lab-theme", theme);
+      if (state.activeTab === "metrics") drawChart();
+    };
+    const savedTheme = localStorage.getItem("pretrain-lab-theme") || "light";
+    applyTheme(savedTheme);
+    $("btn-theme").addEventListener("click", () => {
+      applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    });
+
+    // 自动刷新倒计时
+    state.timerId = setInterval(() => {
+      if (!$("auto-refresh").checked) {
+        $("refresh-countdown").textContent = "已暂停";
+        return;
+      }
+      state.countdown -= 1;
+      if (state.countdown <= 0) {
+        state.countdown = state.refreshInterval;
+        loadOverview(true);
+      }
+      $("refresh-countdown").textContent = `${state.countdown}s`;
+    }, 1000);
+  }
+
+  bindEvents();
+  loadOverview(true);
+})();

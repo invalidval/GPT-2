@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPT-2 Pretrain Lab · 实验看板</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">G2</div>
+        <div class="brand-text">
+          <h1 id="app-title">GPT-2 Pretrain Lab</h1>
+          <p id="app-subtitle">预训练实验看板 · 局域网实时展示</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="lan-pill" class="pill pill-mono" title="点击复制局域网访问地址">
+          <span class="dot dot-live"></span>
+          <span id="lan-url">连接中...</span>
+        </button>
+
+        <label class="refresh-toggle" title="自动刷新开关">
+          <input type="checkbox" id="auto-refresh" checked />
+          <span>自动刷新 <b id="refresh-countdown" class="mono">10s</b></span>
+        </label>
+
+        <button id="btn-refresh" class="btn btn-ghost" title="立即刷新数据">刷新</button>
+        <button id="btn-theme" class="btn btn-ghost" title="切换明暗主题">暗色</button>
+        <button id="btn-new-exp" class="btn btn-primary">+ 记录实验</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid" aria-label="关键概览">
+      <div class="kpi-card">
+        <div class="kpi-label">实验记录</div>
+        <div class="kpi-value mono" id="kpi-exps">-</div>
+        <div class="kpi-sub" id="kpi-exps-sub">加载中...</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">实时曲线源 (TB / Log)</div>
+        <div class="kpi-value mono" id="kpi-runs">-</div>
+        <div class="kpi-sub" id="kpi-runs-sub">自动扫描 tfevents 与日志</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">已就绪数据包</div>
+        <div class="kpi-value mono" id="kpi-datasets">-</div>
+        <div class="kpi-sub" id="kpi-datasets-sub">读取 meta.json</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">GPU 节点状态</div>
+        <div class="kpi-value mono" id="kpi-gpu">-</div>
+        <div class="kpi-sub" id="kpi-gpu-sub">等待检测 nvidia-smi</div>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="experiments" role="tab">实验记录与进度</button>
+      <button class="tab" data-tab="metrics" role="tab">实时 Loss 与曲线</button>
+      <button class="tab" data-tab="configs" role="tab">模型参数与数据包</button>
+      <button class="tab" data-tab="logs" role="tab">实时日志与硬件</button>
+      <a id="tb-external-link" class="tab-link hidden" target="_blank" rel="noopener">TensorBoard ↗</a>
+    </nav>
+
+    <section id="panel-experiments" class="panel active">
+      <div class="toolbar">
+        <div class="filter-group" id="status-filters">
+          <button class="chip active" data-status="all">全部</button>
+          <button class="chip" data-status="running">进行中</button>
+          <button class="chip" data-status="planned">计划中</button>
+          <button class="chip" data-status="completed">已完成</button>
+          <button class="chip" data-status="paused">已暂停</button>
+        </div>
+        <div class="toolbar-meta">
+          <span id="exp-file-hint" class="muted mono"></span>
+        </div>
+      </div>
+      <div id="experiments-list" class="exp-grid"></div>
+    </section>
+
+    <section id="panel-metrics" class="panel">
+      <div class="metrics-layout">
+        <aside class="runs-sidebar card">
+          <div class="card-head">
+            <h3>运行数据源</h3>
+            <span class="badge mono" id="runs-count">0</span>
+          </div>
+          <input id="run-search" class="input input-sm" type="search" placeholder="筛选 TB 目录或日志..." />
+          <div id="runs-list" class="runs-list"></div>
+        </aside>
+
+        <div class="chart-stage">
+          <div class="card chart-card">
+            <div class="chart-toolbar">
+              <div id="tag-pills" class="filter-group"></div>
+              <div class="chart-controls">
+                <label class="ctrl-item">
+                  <span>平滑 EMA</span>
+                  <input type="range" id="smooth-slider" min="0" max="0.98" step="0.02" value="0.6" />
+                  <span id="smooth-val" class="mono">0.60</span>
+                </label>
+                <label class="ctrl-check">
+                  <input type="checkbox" id="toggle-raw" checked />
+                  <span>原值底线</span>
+                </label>
+                <label class="ctrl-check">
+                  <input type="checkbox" id="toggle-log-y" />
+                  <span>对数 Y 轴</span>
+                </label>
+                <button id="btn-reset-zoom" class="btn btn-sm btn-ghost">重置缩放</button>
+                <button id="btn-export-png" class="btn btn-sm btn-ghost">导出 PNG</button>
+              </div>
+            </div>
+
+            <div class="canvas-wrap" id="canvas-wrap">
+              <canvas id="metrics-canvas"></canvas>
+              <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+              <div id="chart-empty" class="chart-empty hidden">
+                <p class="empty-title">暂无可绘制的标量曲线</p>
+                <p class="empty-desc">
+                  启动训练后，系统会自动扫描 <code>ckpt_dir/**/events.out.tfevents.*</code> 与 <code>*.log</code> 中的 <code>step | loss</code> 记录，无需单独启动 TensorBoard。
+                </p>
+              </div>
+            </div>
+            <div class="chart-hint muted">
+              提示：在图表上按住鼠标左键水平拖动可放大局部步数区间，双击图表重置视野。
+            </div>
+          </div>
+
+          <div id="series-stats" class="stats-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-configs" class="panel">
+      <div class="card section-card">
+        <div class="card-head">
+          <div>
+            <h3>模型与训练超参数对比</h3>
+            <p class="muted">自动读取 <code>gpt2/configs/*.json</code>，修改配置文件后刷新即同步</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="configs-table">
+            <thead>
+              <tr>
+                <th>配置文件</th>
+                <th>层数 × 维度 × 头数</th>
+                <th>词表 / 上下文</th>
+                <th>估算参数量</th>
+                <th>Peak / Min LR</th>
+                <th>Warmup / 总步数</th>
+                <th>Batch Tokens / Micro</th>
+                <th>目标 Token</th>
+                <th>精度</th>
+              </tr>
+            </thead>
+            <tbody id="configs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card section-card">
+        <div class="card-head">
+          <div>
+            <h3>预训练数据包 (meta.json)</h3>
+            <p class="muted">自动读取云存储卷数据目录下的 <code>*/meta.json</code> 与实际文件大小</p>
+          </div>
+        </div>
+        <div id="datasets-grid" class="dataset-grid"></div>
+      </div>
+    </section>
+
+    <section id="panel-logs" class="panel">
+      <div class="card section-card">
+        <div class="card-head">
+          <div>
+            <h3>GPU 实时状态</h3>
+            <p class="muted" id="gpu-updated-at">通过 nvidia-smi 采集</p>
+          </div>
+        </div>
+        <div id="gpu-grid" class="gpu-grid"></div>
+      </div>
+
+      <div class="card section-card">
+        <div class="card-head log-head">
+          <div>
+            <h3>训练 / 打包日志实时查看</h3>
+            <p class="muted" id="log-path-label">选择日志文件查看最新输出</p>
+          </div>
+          <div class="log-controls">
+            <select id="log-select" class="input input-sm"></select>
+            <select id="log-lines" class="input input-sm">
+              <option value="80">最近 80 行</option>
+              <option value="150" selected>最近 150 行</option>
+              <option value="400">最近 400 行</option>
+            </select>
+            <input id="log-filter" class="input input-sm" type="search" placeholder="过滤关键词..." />
+            <button id="btn-reload-log" class="btn btn-sm btn-ghost">刷新日志</button>
+          </div>
+        </div>
+        <pre id="log-viewer" class="log-viewer">暂无日志文件。</pre>
+      </div>
+
+      <div class="card section-card">
+        <div class="card-head">
+          <div>
+            <h3>当前挂载与扫描路径</h3>
+            <p class="muted">可在 <code>dashboard/config.json</code> 或启动参数中修改，所有数据均持久化在云存储卷</p>
+          </div>
+        </div>
+        <div id="paths-grid" class="paths-grid mono"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="exp-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modal-title">记录新实验</h3>
+        <button id="modal-close" class="btn-icon" aria-label="关闭">×</button>
+      </div>
+      <form id="exp-form" class="modal-body">
+        <input type="hidden" id="f-id" />
+        <div class="form-grid">
+          <label class="field field-span-2">
+            <span>实验名称 *</span>
+            <input id="f-name" class="input" required placeholder="例如：GPT-2 1.7B · 22% 数学配比 34B 正式训练" />
+          </label>
+
+          <label class="field">
+            <span>状态</span>
+            <select id="f-status" class="input">
+              <option value="running">进行中 (running)</option>
+              <option value="planned">计划中 (planned)</option>
+              <option value="completed">已完成 (completed)</option>
+              <option value="paused">已暂停 (paused)</option>
+              <option value="failed">失败 (failed)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>模型规格标签</span>
+            <input id="f-model-tag" class="input" placeholder="例如：1.72B (48L×1600d)" />
+          </label>
+
+          <label class="field">
+            <span>关联模型配置 (gpt2/configs)</span>
+            <select id="f-config" class="input"></select>
+          </label>
+
+          <label class="field">
+            <span>关联数据包 (meta.json)</span>
+            <select id="f-dataset" class="input"></select>
+          </label>
+
+          <label class="field">
+            <span>关联实时曲线源 (TB / Log)</span>
+            <select id="f-run" class="input"></select>
+          </label>
+
+          <label class="field">
+            <span>Checkpoint 子目录名</span>
+            <input id="f-ckpt-group" class="input" placeholder="例如：124m 或 1p7b" />
+          </label>
+
+          <label class="field">
+            <span>关联日志文件</span>
+            <select id="f-log-file" class="input"></select>
+          </label>
+
+          <label class="field">
+            <span>目标 Token 数 (B)</span>
+            <input id="f-target-tokens" class="input" type="number" step="0.1" min="0" placeholder="例如：34.0" />
+          </label>
+
+          <label class="field field-span-2">
+            <span>数据配比（每行一项：名称:百分比，当数据包未读取到 meta.json 时显示）</span>
+            <textarea id="f-mix" class="input mono" rows="3" placeholder="FineWeb 网页:78&#10;FineMath-4+:15&#10;InfiWebMath-4+:7"></textarea>
+          </label>
+
+          <label class="field field-span-2">
+            <span>启动命令（便于复现与展示）</span>
+            <textarea id="f-command" class="input mono" rows="2" placeholder="torchrun --nproc-per-node 4 -m gpt2.train --config ..."></textarea>
+          </label>
+
+          <div class="field field-span-2">
+            <span>评测基准分数（留空则显示 —）</span>
+            <div class="eval-inputs">
+              <label>GSM8K <input class="input input-sm mono" data-eval="GSM8K" placeholder="如 32.5%" /></label>
+              <label>MATH <input class="input input-sm mono" data-eval="MATH" placeholder="如 11.2%" /></label>
+              <label>MMLU <input class="input input-sm mono" data-eval="MMLU" placeholder="如 38.0%" /></label>
+              <label>ARC-C <input class="input input-sm mono" data-eval="ARC-C" placeholder="" /></label>
+              <label>HellaSwag <input class="input input-sm mono" data-eval="HellaSwag" placeholder="" /></label>
+              <label>PIQA <input class="input input-sm mono" data-eval="PIQA" placeholder="" /></label>
+            </div>
+          </div>
+
+          <label class="field field-span-2">
+            <span>实验说明 / 结论与观察</span>
+            <textarea id="f-notes" class="input" rows="3" placeholder="记录本次实验目的、数据改动、异常现象或阶段结论..."></textarea>
+          </label>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" id="modal-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">保存到云存储卷</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

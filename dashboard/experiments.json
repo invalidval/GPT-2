@@ -1,0 +1,80 @@
+{
+  "updated_at": "2026-12-02T10:00:00",
+  "experiments": [
+    {
+      "id": "exp-124m-8b",
+      "name": "GPT-2 124M (Qwen词表 · 202M实参) 8B 基准实验",
+      "status": "running",
+      "model_tag": "124M / 202M",
+      "config_file": "gpt2-124m.json",
+      "dataset_pack": "bin-8b",
+      "tb_run_id": "",
+      "ckpt_group": "124m",
+      "log_file": "train.log",
+      "target_tokens_b": 8.0,
+      "data_mix": [
+        { "label": "FineWeb 10BT (去污)", "pct": 90.0, "color": "#2563eb" },
+        { "label": "FineMath-4+ (去污)", "pct": 10.0, "color": "#059669" }
+      ],
+      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-124m.json --data-dir /workspace/chenyu/code/data/bin-8b --save-ckpt-path /workspace/chenyu/code/ckpts/124m 2>&1 | tee train-124M.log",
+      "evals": {
+        "GSM8K": "",
+        "MATH": "",
+        "MMLU": "",
+        "ARC-C": "",
+        "HellaSwag": "",
+        "PIQA": ""
+      },
+      "notes": "小模型先导实验（约 40 tok/param），用于验证 DDP + bf16 + SDPA Flash Attention 全流程、显存占用与吞吐量。数据已通过 18 个评测集 13-gram 去污（含 >=4 英文词防公式误报规则）。",
+      "created_at": "2026-12-01"
+    },
+    {
+      "id": "exp-1p7b-34b-math22",
+      "name": "GPT-2 1.7B · 34B Token (22% 数学配比) 正式预训练",
+      "status": "planned",
+      "model_tag": "1.72B (48L×1600d)",
+      "config_file": "gpt2-1p7b.json",
+      "dataset_pack": "bin-34b-math",
+      "tb_run_id": "",
+      "ckpt_group": "1p7b",
+      "log_file": "prepare_34b_math.log",
+      "target_tokens_b": 34.0,
+      "data_mix": [
+        { "label": "FineWeb 网页 (去污)", "pct": 78.0, "color": "#2563eb" },
+        { "label": "FineMath-4+ (去污)", "pct": 15.0, "color": "#059669" },
+        { "label": "InfiWebMath-4+ (去污)", "pct": 7.0, "color": "#d97706" }
+      ],
+      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-1p7b.json --data-dir /workspace/chenyu/code/data/bin-34b-math --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b 2>&1 | tee train-1p7b.log",
+      "evals": {
+        "GSM8K": "",
+        "MATH": "",
+        "MMLU": "",
+        "ARC-C": "",
+        "HellaSwag": "",
+        "PIQA": ""
+      },
+      "notes": "按 Chinchilla 20 tok/param 规则规划 34B token（65,000 steps × 524,288 tok/step）。数据复用 bin-34b 前 27.2B（80%）+ FineMath-4+ 4.4B（12.9%）+ InfiWebMath-4+ 2.4B（7.1%），实际总数学占比 ~22%。InfiWebMath-4+ 清洗删除率 0.45%（已抽查确认）。",
+      "created_at": "2026-12-02"
+    },
+    {
+      "id": "exp-1p7b-34b-base",
+      "name": "数据基线包 bin-34b (97.6% 网页 / 2.4% 数学)",
+      "status": "completed",
+      "model_tag": "Data Pack · 34B",
+      "config_file": "gpt2-1p7b.json",
+      "dataset_pack": "bin-34b",
+      "tb_run_id": "",
+      "ckpt_group": "",
+      "log_file": "prepare_34b.log",
+      "target_tokens_b": 34.0,
+      "data_mix": [
+        { "label": "FineWeb 10BT + 100BT(80文件)", "pct": 97.6, "color": "#2563eb" },
+        { "label": "FineMath-4+ (源自 bin-8b)", "pct": 2.4, "color": "#059669" }
+      ],
+      "command": "python -m gpt2.prepare_data.prepare_mixture --input old=$W/bin-8b/train.bin:8 --input web=$W/fineweb-clean-100bt:26 --max-tokens 34e9 --val-tokens 1e7 --out-dir $W/bin-34b",
+      "evals": {},
+      "notes": "已完成打包（34.00B train + 10.0M val，136 GB）。现作为 bin-34b-math 的 80% 基础语料直接按 EOS 切分复用，避免重复分词。",
+      "created_at": "2026-12-02"
+    }
+  ]
+}
