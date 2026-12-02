@@ -4,3 +4,4 @@ weight/
 *.old
 __pycache__
 *.egg-info
+*.log

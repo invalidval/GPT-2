@@ -1,18 +1,22 @@
 """把多个语料按比例混合,tokenize 后拼成连续的 token 流,存成 train.bin / val.bin。
 
-每个输入的格式是  名字=目录:份额。份额是 token 占比的相对值,9 和 1 就是 9:1。
+每个输入的格式是  名字=路径:份额。份额是 token 占比的相对值,9 和 1 就是 9:1。
+路径可以是两种:
+    parquet 目录      读出文本,分词。
+    .bin 文件         本脚本之前的输出。按 EOS 切回一篇篇文档,直接用现成的 token,不再分词。
+                      适合把已经打包好的数据并进一个新的包里,省掉重新分词的时间。
 文档从各个来源交替取出,所以任意一段数据里配比都大致均匀,不会出现整段只有数学
 或只有网页的情况。
 
 bin 文件是 uint32 的 token id,文档之间插一个 EOS。训练时按固定长度切片。
 开头先取 val-tokens 个 token 做验证集,其余做训练集,两者来自同一份混合数据。
 
-用法(第一批约 10 亿 token,数学占 10%):
+用法(把已有的 8B 并进 34B,其余补网页):
     python -m gpt2.prepare_data.prepare_mixture \
-        --input web=/workspace/chenyu/code/data/fineweb-clean-10bt:9 \
-        --input math=/workspace/chenyu/code/data/finemath-clean-4plus:1 \
-        --max-tokens 1e9 --val-tokens 5e6 \
-        --out-dir /workspace/chenyu/code/data/bin-smoke
+        --input old=/workspace/chenyu/code/data/bin-8b/train.bin:8 \
+        --input web=/workspace/chenyu/code/data/fineweb-clean-100bt:26 \
+        --max-tokens 34e9 --val-tokens 1e7 \
+        --out-dir /workspace/chenyu/code/data/bin-34b
 """
 import argparse
 import glob
@@ -31,25 +35,52 @@ FLUSH_BYTES = 64 << 20   # 每攒够 64MB 写一次盘
 REPORT_EVERY = 200_000_000
 DEFAULT_RATE = 0.25       # 还没有统计数据时,先按每 4 个字符 1 个 token 估计
 DEFAULT_LEN = 500         # 还没有统计数据时,先按每篇 500 个 token 估计
+CHUNK_TOKENS = 64 << 20   # 读 .bin 时,一次读多少个 token 到内存里找 EOS
 
 
 class Source:
-    """一个语料来源:按文件顺序流式读出文档,并记录已经用掉的 token 数。"""
+    """一个语料来源,并记录已经用掉的 token 数。
 
-    def __init__(self, name, path, share):
-        self.name, self.share = name, share
-        self.files = sorted(glob.glob(os.path.join(path, "*.parquet")))
-        if not self.files:
-            raise SystemExit(f"{name}: {path} 下没有 parquet 文件")
-        random.Random(SEED).shuffle(self.files)
+    path 是 parquet 目录:读出文本,之后分词。
+    path 是 .bin 文件:按 EOS 切回一篇篇文档,直接用现成的 token,不再分词。
+    """
+
+    def __init__(self, name, path, share, eos):
+        self.name, self.share, self.eos = name, share, eos
+        self.is_bin = path.endswith(".bin")
+        if self.is_bin:
+            if not os.path.exists(path):
+                raise SystemExit(f"{name}: 找不到 {path}")
+            self.data = np.memmap(path, dtype=np.uint32, mode="r")
+        else:
+            self.files = sorted(glob.glob(os.path.join(path, "*.parquet")))
+            if not self.files:
+                raise SystemExit(f"{name}: {path} 下没有 parquet 文件")
+            random.Random(SEED).shuffle(self.files)
         self.docs = self._iter_docs()
-        self.tokens = 0      # 已经分词的 token 数(含 EOS)
-        self.chars = 0       # 已经分词的字符数
-        self.n_docs = 0      # 已经分词的文档数
-        self.pending = 0     # 已经取出、还没分词的文档的字符数
+        self.tokens = 0          # 已经写入的 token 数(含 EOS)
+        self.chars = 0           # 已经分词的字符数,用来估计还没分词的文档有多少 token
+        self.n_docs = 0
+        self.pending_chars = 0   # 已取出、还没分词的文档的字符数
+        self.pending_tokens = 0  # 已取出、还没写入的 .bin 文档的 token 数(这个是准确的)
         self.done = False
 
+    def describe(self):
+        if self.is_bin:
+            return f"{len(self.data) / 1e9:.2f}B token"
+        return f"{len(self.files)} 个文件"
+
     def _iter_docs(self):
+        if self.is_bin:
+            start = 0                          # 当前这篇文档的起点
+            for lo in range(0, len(self.data), CHUNK_TOKENS):
+                chunk = np.asarray(self.data[lo:lo + CHUNK_TOKENS])
+                for end in np.flatnonzero(chunk == self.eos) + lo:
+                    yield self.data[start:end]     # 不含 EOS,写入时会重新加上
+                    start = end + 1
+            if start < len(self.data):
+                yield self.data[start:]
+            return
         for f in self.files:
             for batch in pq.ParquetFile(f).iter_batches(batch_size=500, columns=["text"]):
                 yield from batch.column("text").to_pylist()
@@ -61,9 +92,9 @@ class Source:
         return doc
 
     def est_tokens(self):
-        """已有的 token 数,加上已取出但还没分词的文档的估计值。"""
+        """已经写入的 token 数,加上已取出但还没写入的文档的估计值(.bin 文档是准确值)。"""
         rate = self.tokens / self.chars if self.chars else DEFAULT_RATE
-        return self.tokens + self.pending * rate
+        return self.tokens + self.pending_chars * rate + self.pending_tokens
 
     def doc_len(self):
         """平均每篇多少 token。"""
@@ -71,7 +102,7 @@ class Source:
 
 
 def parse_input(spec):
-    """'名字=目录:份额' -> (名字, 目录, 份额)"""
+    """'名字=路径:份额' -> (名字, 路径, 份额)。路径是 parquet 目录或 .bin 文件"""
     left, _, share = spec.rpartition(":")
     name, _, path = left.partition("=")
     try:
@@ -79,7 +110,7 @@ def parse_input(spec):
     except ValueError:
         share = 0.0
     if not (name and path and share > 0):
-        raise SystemExit(f"--input 的格式应为 名字=目录:份额,收到的是 {spec}")
+        raise SystemExit(f"--input 的格式应为 名字=路径:份额,收到的是 {spec}")
     return name, path, share
 
 
@@ -103,14 +134,17 @@ def pick_source(sources, rng):
 
 
 class BinWriter:
-    def __init__(self, path):
+    def __init__(self, path, eos):
         self.f = open(path, "wb")
         self.buf = bytearray()
+        self.eos_bytes = np.uint32(eos).tobytes()
         self.tokens = 0
         self.docs = 0
 
     def write(self, ids):
-        self.buf += np.array(ids, dtype=np.uint32).tobytes()
+        """写一篇文档的 token,并在结尾补一个 EOS。ids 可以是 list 或 numpy 数组。"""
+        self.buf += np.asarray(ids, dtype=np.uint32).tobytes()
+        self.buf += self.eos_bytes
         if len(self.buf) >= FLUSH_BYTES:
             self.flush()
 
@@ -126,7 +160,7 @@ class BinWriter:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", action="append", required=True,
-                    help="名字=目录:份额,可以传多次。份额是 token 占比的相对值")
+                    help="名字=路径:份额,可以传多次。路径是 parquet 目录或 .bin 文件;份额是 token 占比的相对值")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--max-tokens", type=float, default=0,
                     help="训练集取够多少 token 就停;0 表示把输入全部处理完")
@@ -134,21 +168,23 @@ def main():
     ap.add_argument("--tokenizer", default=TOKENIZER)
     args = ap.parse_args()
 
-    sources = [Source(*parse_input(spec)) for spec in args.input]
-    for s in sources:
-        print(f"{s.name}: {len(s.files)} 个文件,份额 {s.share}", flush=True)
-
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
     tok.model_max_length = 2 ** 31     # 不截断,也不打印"超过最大长度"的警告
     eos = tok.eos_token_id
+
+    # .bin 来源要知道 EOS 是哪个 id 才能切回文档,所以先加载分词器
+    sources = [Source(*parse_input(spec), eos) for spec in args.input]
+    for s in sources:
+        print(f"{s.name}: {s.describe()},份额 {s.share}", flush=True)
+
     os.makedirs(args.out_dir, exist_ok=True)
 
     val_max, train_max = int(args.val_tokens), int(args.max_tokens)
-    writers = {"val": BinWriter(os.path.join(args.out_dir, "val.bin")),
-               "train": BinWriter(os.path.join(args.out_dir, "train.bin"))}
+    writers = {"val": BinWriter(os.path.join(args.out_dir, "val.bin"), eos),
+               "train": BinWriter(os.path.join(args.out_dir, "train.bin"), eos)}
     phase = "val" if val_max > 0 else "train"
     rng = random.Random(SEED)
-    pending, owners = [], []          # 攒起来一起 tokenize 的文档,以及各自属于哪个来源
+    pending = []                      # 已取出、还没写入的 (来源, 文档)。文档是文本或 token 数组
     n_batches = 0
 
     def batch_size():
@@ -158,20 +194,23 @@ def main():
 
     def emit():
         nonlocal phase, n_batches
-        encoded = tok(pending, add_special_tokens=False)["input_ids"]
-        for ids, s, text in zip(encoded, owners, pending):
+        texts = [d for _, d in pending if isinstance(d, str)]
+        encoded = iter(tok(texts, add_special_tokens=False)["input_ids"]) if texts else iter(())
+        for s, d in pending:
             if phase == "val" and writers["val"].tokens >= val_max:
                 phase = "train"
-            ids = ids + [eos]
+            ids = next(encoded) if isinstance(d, str) else d      # .bin 文档不用分词
             writers[phase].write(ids)
-            writers[phase].tokens += len(ids)
+            writers[phase].tokens += len(ids) + 1
             writers[phase].docs += 1
-            s.tokens += len(ids)
-            s.chars += len(text)         # 之后用它估计"已取出、还没分词"的文档有多少 token
+            s.tokens += len(ids) + 1
             s.n_docs += 1
-            s.pending -= len(text)
+            if isinstance(d, str):
+                s.chars += len(d)
+                s.pending_chars -= len(d)
+            else:
+                s.pending_tokens -= len(d)
         pending.clear()
-        owners.clear()
         n_batches += 1
 
     last_report = 0
@@ -183,11 +222,13 @@ def main():
         if doc is None:
             print(f"[warn] {s.name} 已经用完,之后的配比只在剩下的来源之间分配", flush=True)
             continue
-        if not doc.strip():
-            continue
-        pending.append(doc)
-        owners.append(s)
-        s.pending += len(doc)
+        if isinstance(doc, str):
+            if not doc.strip():
+                continue
+            s.pending_chars += len(doc)
+        else:
+            s.pending_tokens += len(doc)
+        pending.append((s, doc))
         if len(pending) >= batch_size():
             emit()
             total = sum(x.tokens for x in sources)
@@ -204,7 +245,7 @@ def main():
     with open(os.path.join(args.out_dir, "meta.json"), "w") as f:
         json.dump({"tokenizer": args.tokenizer, "eos_id": eos,
                    "train_tokens": writers["train"].tokens, "val_tokens": writers["val"].tokens,
-                   "sources": [{"name": s.name, "files": len(s.files), "exhausted": s.done,
+                   "sources": [{"name": s.name, "input": s.describe(), "exhausted": s.done,
                                 "tokens": s.tokens} for s in sources]},
                   f, indent=2, ensure_ascii=False)
 
