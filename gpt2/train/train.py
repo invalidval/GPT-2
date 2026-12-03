@@ -22,7 +22,7 @@ import numpy as np
 
 import argparse, json
 
-from gpt2.model import GPT2SDPA as GPT2  # flash attention?
+from gpt2.model import GPT2SDPARoPE as GPT2  # flash attention + rope
 
 from contextlib import nullcontext
 from functools import partial

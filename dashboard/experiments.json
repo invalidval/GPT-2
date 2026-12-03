@@ -1,16 +1,44 @@
 {
-  "updated_at": "2026-12-02T10:00:00",
+  "updated_at": "2026-12-02T18:30:00",
   "experiments": [
     {
+      "id": "exp-1p7b-34b-math22",
+      "name": "GPT-2 1.7B · 34B Token (新版 21.9% 数学配比) 正式预训练",
+      "status": "planned",
+      "model_tag": "1.72B (48L×1600d)",
+      "config_file": "gpt2-1p7b.json",
+      "dataset_pack": "bin-34b-math",
+      "tb_run_id": "",
+      "ckpt_group": "1p7b",
+      "log_file": "train-1p7b.log",
+      "target_tokens_b": 34.0,
+      "data_mix": [
+        { "label": "FineWeb 网页 (去污)", "pct": 78.1, "color": "#2563eb" },
+        { "label": "FineMath-4+ (去污)", "pct": 14.8, "color": "#059669" },
+        { "label": "InfiWebMath-4+ (去污)", "pct": 7.1, "color": "#d97706" }
+      ],
+      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-1p7b.json --data-dir /workspace/chenyu/code/data/bin-34b-math --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b 2>&1 | tee train-1p7b.log",
+      "evals": {
+        "GSM8K": "",
+        "MATH": "",
+        "MMLU": "",
+        "ARC-C": "",
+        "HellaSwag": "",
+        "PIQA": ""
+      },
+      "notes": "按 Chinchilla 20 tok/param 规划 34B token（65,000 steps × 524,288 tok/step，4×H100 预计约 4 天）。新版混合数据包 bin-34b-math 已打包并抽检通过，待启动训练。",
+      "created_at": "2026-12-02"
+    },
+    {
       "id": "exp-124m-8b",
-      "name": "GPT-2 124M (Qwen词表 · 202M实参) 8B 基准实验",
+      "name": "GPT-2 124M (Qwen词表 · 202M实参) 8B 先导实验",
       "status": "running",
       "model_tag": "124M / 202M",
       "config_file": "gpt2-124m.json",
       "dataset_pack": "bin-8b",
       "tb_run_id": "",
       "ckpt_group": "124m",
-      "log_file": "train.log",
+      "log_file": "train-124m.log",
       "target_tokens_b": 8.0,
       "data_mix": [
         { "label": "FineWeb 10BT (去污)", "pct": 90.0, "color": "#2563eb" },
@@ -25,26 +53,22 @@
         "HellaSwag": "",
         "PIQA": ""
       },
-      "notes": "小模型先导实验（约 40 tok/param），用于验证 DDP + bf16 + SDPA Flash Attention 全流程、显存占用与吞吐量。数据已通过 18 个评测集 13-gram 去污（含 >=4 英文词防公式误报规则）。",
+      "notes": "小模型先导实验（约 40 tok/param），用于验证 DDP + bf16 + SDPA Flash Attention 全流程、显存占用与吞吐量。当前使用早期数据包（10% 数学配比），后续可决定是否换用新版 21.9% 数学配比。",
       "created_at": "2026-12-01"
     },
     {
-      "id": "exp-1p7b-34b-math22",
-      "name": "GPT-2 1.7B · 34B Token (22% 数学配比) 正式预训练",
+      "id": "exp-baseline-gpt2-xl",
+      "name": "OpenAI GPT-2 XL (1.5B) 官方权重评测基线",
       "status": "planned",
-      "model_tag": "1.72B (48L×1600d)",
-      "config_file": "gpt2-1p7b.json",
-      "dataset_pack": "bin-34b-math",
+      "model_tag": "GPT-2 XL · 1.56B (48L×1600d)",
+      "config_file": "",
+      "dataset_pack": "",
       "tb_run_id": "",
-      "ckpt_group": "1p7b",
-      "log_file": "prepare_34b_math.log",
-      "target_tokens_b": 34.0,
-      "data_mix": [
-        { "label": "FineWeb 网页 (去污)", "pct": 78.0, "color": "#2563eb" },
-        { "label": "FineMath-4+ (去污)", "pct": 15.0, "color": "#059669" },
-        { "label": "InfiWebMath-4+ (去污)", "pct": 7.0, "color": "#d97706" }
-      ],
-      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-1p7b.json --data-dir /workspace/chenyu/code/data/bin-34b-math --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b 2>&1 | tee train-1p7b.log",
+      "ckpt_group": "",
+      "log_file": "",
+      "target_tokens_b": null,
+      "data_mix": [],
+      "command": "lm_eval --model hf --model_args pretrained=openai-community/gpt2-xl --tasks gsm8k,hendrycks_math,mmlu,arc_challenge,hellaswag,piqa --batch_size auto",
       "evals": {
         "GSM8K": "",
         "MATH": "",
@@ -53,27 +77,28 @@
         "HellaSwag": "",
         "PIQA": ""
       },
-      "notes": "按 Chinchilla 20 tok/param 规则规划 34B token（65,000 steps × 524,288 tok/step）。数据复用 bin-34b 前 27.2B（80%）+ FineMath-4+ 4.4B（12.9%）+ InfiWebMath-4+ 2.4B（7.1%），实际总数学占比 ~22%。InfiWebMath-4+ 清洗删除率 0.45%（已抽查确认）。",
+      "notes": "同架构官方预训练基线（48 层 × 1600 维 × 25 头，GPT-2 原版 50,257 词表，约 1.56B 参数，OpenAI WebText 语料）。用 lm-eval 跑核心 6 项评测集（GSM8K / MATH / MMLU / ARC-C / HellaSwag / PIQA）及可选 QA 集，作为自训 1.7B 模型的横向对照基线。",
       "created_at": "2026-12-02"
     },
     {
-      "id": "exp-1p7b-34b-base",
-      "name": "数据基线包 bin-34b (97.6% 网页 / 2.4% 数学)",
+      "id": "exp-data-bin-34b-math",
+      "name": "新版混合数据包 bin-34b-math (78.1% 网页 / 21.9% 数学)",
       "status": "completed",
-      "model_tag": "Data Pack · 34B",
+      "model_tag": "Data Pack · 34.00B (127 GB)",
       "config_file": "gpt2-1p7b.json",
-      "dataset_pack": "bin-34b",
+      "dataset_pack": "bin-34b-math",
       "tb_run_id": "",
       "ckpt_group": "",
-      "log_file": "prepare_34b.log",
+      "log_file": "prepare_34b_math.log",
       "target_tokens_b": 34.0,
       "data_mix": [
-        { "label": "FineWeb 10BT + 100BT(80文件)", "pct": 97.6, "color": "#2563eb" },
-        { "label": "FineMath-4+ (源自 bin-8b)", "pct": 2.4, "color": "#059669" }
+        { "label": "FineWeb 网页 (折合总占比)", "pct": 78.1, "color": "#2563eb" },
+        { "label": "FineMath-4+ (折合 14.8% = 新增 12.9% + base 内含)", "pct": 14.8, "color": "#059669" },
+        { "label": "InfiWebMath-4+ (新增 7.1%)", "pct": 7.1, "color": "#d97706" }
       ],
-      "command": "python -m gpt2.prepare_data.prepare_mixture --input old=$W/bin-8b/train.bin:8 --input web=$W/fineweb-clean-100bt:26 --max-tokens 34e9 --val-tokens 1e7 --out-dir $W/bin-34b",
+      "command": "python -m gpt2.prepare_data.prepare_mixture --input base=$W/bin-34b/train.bin:27.2 --input fm4=$W/finemath-clean-4plus:4.4 --input iwm4=$W/infiwebmath-clean-4plus:2.4 --max-tokens 34e9 --val-tokens 1e7 --out-dir $W/bin-34b-math",
       "evals": {},
-      "notes": "已完成打包（34.00B train + 10.0M val，136 GB）。现作为 bin-34b-math 的 80% 基础语料直接按 EOS 切分复用，避免重复分词。",
+      "notes": "已完成打包与抽检验证：train.bin 34,000,649,091 token（127 GB），val.bin 10,003,206 token（39 MB），meta.json 完整。\n打包来源构成（均未耗尽）：base 27.21B（80.0%，复用 bin-34b/train.bin 不重新分词）+ FineMath-4+ 4.40B（12.9%，64 文件）+ InfiWebMath-4+ 2.40B（7.1%，32 文件），折合最终配比 网页 78.1% / 数学 21.9%（FM4+ 14.8% + IWM4+ 7.1%）。\n质量验证：sample_max_id=151643、末尾为 EOS、解码样例正常；InfiWebMath-4+ 去污删除 0.45%（抽查确认四成以上为真实评测题原文；Asymptote [asy] 代码误删约 0.04%，记入报告局限）。",
       "created_at": "2026-12-02"
     }
   ]
