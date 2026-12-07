@@ -21,7 +21,7 @@ TOTAL_STEPS_RE = re.compile(
 )
 PACK_PROGRESS_RE = re.compile(r"已处理\s+([0-9.]+[BMK]?)\s+token\s*\|\s*(.+)")
 CKPT_RE = re.compile(r"checkpoint_(\d+)\.pt$")
-
+EXCLUDED_DIRS = {"backup"}
 
 def resolve_path(base_dir: str, p: str) -> str:
     if not p:
@@ -193,7 +193,8 @@ def scan_runs(ckpt_dir: str, logs_dir: str) -> List[Dict[str, Any]]:
 
     # 1. 扫描 ckpt_dir 下全部包含 events.out.tfevents.* 的目录
     if ckpt_dir and os.path.isdir(ckpt_dir):
-        for root, _, files in os.walk(ckpt_dir):
+        for root, dirs, files in os.walk(ckpt_dir):
+            dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]   # ← 新增这两行
             ev_files = [f for f in files if f.startswith("events.out.tfevents.")]
             if not ev_files:
                 continue
@@ -305,7 +306,8 @@ def scan_checkpoints(ckpt_dir: str) -> Dict[str, List[Dict[str, Any]]]:
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     if not ckpt_dir or not os.path.isdir(ckpt_dir):
         return grouped
-    for root, _, files in os.walk(ckpt_dir):
+    for root, dirs, files in os.walk(ckpt_dir):
+        dirs[:] = [d for d in dirs if d not in EXCLUDED_DIRS]
         rel = os.path.relpath(root, ckpt_dir)
         group_name = "root" if rel == "." else rel.split(os.sep)[0]
         for f in files:

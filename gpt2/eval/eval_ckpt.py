@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--config", required=True)
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--group", type=int, required=True, choices=[1, 2, 3])
+    ap.add_argument("--tasks", default=None, help="覆盖本组默认任务列表(逗号分隔),如 --tasks gsm8k 单独跑")
     ap.add_argument("--limit", type=int, default=None, help="每任务只评前 N 条(冒烟用)")
     ap.add_argument("--batch-tokens", type=int, default=16384)
     ap.add_argument("--out-dir", default=None)
@@ -43,6 +44,8 @@ def main():
     print(f"模型就绪 {time.time() - t0:.0f}s", flush=True)
 
     tasks, nshot = GROUPS[args.group]
+    if args.tasks:
+        tasks = [t.strip() for t in args.tasks.split(",")]
     results = simple_evaluate(
         model=lm,
         tasks=tasks,
@@ -53,9 +56,10 @@ def main():
     print(make_table(results))
 
     tag = os.path.basename(args.ckpt).replace(".pt", "")
+    suffix = "_" + "-".join(tasks) if args.tasks else ""
     out_dir = args.out_dir or f"/workspace/chenyu/code/handmake/results/1p7b/{tag}"
     os.makedirs(out_dir, exist_ok=True)
-    out = os.path.join(out_dir, f"group{args.group}_results.json")
+    out = os.path.join(out_dir, f"group{args.group}{suffix}_results.json")
     with open(out, "w") as f:
         json.dump(results, f, ensure_ascii=False, indent=2, default=str)
     print("saved:", out)
