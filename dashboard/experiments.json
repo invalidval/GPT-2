@@ -1,23 +1,30 @@
 {
-  "updated_at": "2026-12-02T18:30:00",
+  "updated_at": "2026-12-04T10:46:04",
   "experiments": [
     {
-      "id": "exp-1p7b-34b-math22",
-      "name": "GPT-2 1.7B · 34B Token (新版 21.9% 数学配比) 正式预训练",
-      "status": "planned",
-      "model_tag": "1.72B (48L×1600d)",
-      "config_file": "gpt2-1p7b.json",
-      "dataset_pack": "bin-34b-math",
+      "id": "exp-44m-fsdp-pilot",
+      "name": "GPT-2 44M (Qwen词表 · 43.6M实参) FSDP 小显存实验",
+      "status": "completed",
+      "model_tag": "43.6M (6L×256d·嵌入占38.9M)",
+      "config_file": "gpt2-44m.json",
+      "dataset_pack": "bin-8b",
       "tb_run_id": "",
-      "ckpt_group": "1p7b",
-      "log_file": "train-1p7b.log",
-      "target_tokens_b": 34.0,
+      "ckpt_group": "44m",
+      "log_file": "train-44m.log",
+      "target_tokens_b": 0.26,
       "data_mix": [
-        { "label": "FineWeb 网页 (去污)", "pct": 78.1, "color": "#2563eb" },
-        { "label": "FineMath-4+ (去污)", "pct": 14.8, "color": "#059669" },
-        { "label": "InfiWebMath-4+ (去污)", "pct": 7.1, "color": "#d97706" }
+        {
+          "label": "FineWeb 10BT (去污)",
+          "pct": 90,
+          "color": "#2563eb"
+        },
+        {
+          "label": "FineMath-4+ (去污)",
+          "pct": 10,
+          "color": "#059669"
+        }
       ],
-      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-1p7b.json --data-dir /workspace/chenyu/code/data/bin-34b-math --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b 2>&1 | tee train-1p7b.log",
+      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-44m.json --data-dir /workspace/chenyu/code/data/bin-8b --save-ckpt-path /workspace/chenyu/code/ckpts/44m 2>&1 | tee train-44m.log",
       "evals": {
         "GSM8K": "",
         "MATH": "",
@@ -26,23 +33,32 @@
         "HellaSwag": "",
         "PIQA": ""
       },
-      "notes": "按 Chinchilla 20 tok/param 规划 34B token（65,000 steps × 524,288 tok/step，4×H100 预计约 4 天）。新版混合数据包 bin-34b-math 已打包并抽检通过，待启动训练。",
-      "created_at": "2026-12-02"
+      "notes": "2GB 级显存小实验：首次启用 FSDP(shard_grad_op)，seq_len 512、batch_tokens 65,536、峰值显存仅 ~1.34GB/卡，验证小卡/共享卡环境下的训练可行性。4000 步 = 0.26B token（流程验证用量，非 Chinchilla 配比）。2026-12-03 启动，step 0 loss 11.96 → step 1000 loss ~4.9，曲线与日志已自动关联（tb/1203-085452 与 train-44m.log）。",
+      "created_at": "2026-12-03",
+      "updated_at": "2026-12-03 09:46"
     },
     {
       "id": "exp-124m-8b",
       "name": "GPT-2 124M (Qwen词表 · 202M实参) 8B 先导实验",
-      "status": "running",
+      "status": "paused",
       "model_tag": "124M / 202M",
       "config_file": "gpt2-124m.json",
       "dataset_pack": "bin-8b",
       "tb_run_id": "",
       "ckpt_group": "124m",
       "log_file": "train-124m.log",
-      "target_tokens_b": 8.0,
+      "target_tokens_b": 8,
       "data_mix": [
-        { "label": "FineWeb 10BT (去污)", "pct": 90.0, "color": "#2563eb" },
-        { "label": "FineMath-4+ (去污)", "pct": 10.0, "color": "#059669" }
+        {
+          "label": "FineWeb 10BT (去污)",
+          "pct": 90,
+          "color": "#2563eb"
+        },
+        {
+          "label": "FineMath-4+ (去污)",
+          "pct": 10,
+          "color": "#059669"
+        }
       ],
       "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-124m.json --data-dir /workspace/chenyu/code/data/bin-8b --save-ckpt-path /workspace/chenyu/code/ckpts/124m 2>&1 | tee train-124M.log",
       "evals": {
@@ -54,7 +70,49 @@
         "PIQA": ""
       },
       "notes": "小模型先导实验（约 40 tok/param），用于验证 DDP + bf16 + SDPA Flash Attention 全流程、显存占用与吞吐量。当前使用早期数据包（10% 数学配比），后续可决定是否换用新版 21.9% 数学配比。",
-      "created_at": "2026-12-01"
+      "created_at": "2026-12-01",
+      "updated_at": "2026-12-04 10:46"
+    },
+    {
+      "id": "exp-1p7b-34b-math22",
+      "name": "GPT-2 1.7B · 34B Token (新版 21.9% 数学配比) 正式预训练",
+      "status": "running",
+      "model_tag": "1.72B (48L×1600d)",
+      "config_file": "gpt2-1p7b.json",
+      "dataset_pack": "bin-34b-math",
+      "tb_run_id": "",
+      "ckpt_group": "1p7b",
+      "log_file": "train-1p7b.log",
+      "target_tokens_b": 34,
+      "data_mix": [
+        {
+          "label": "FineWeb 网页 (去污)",
+          "pct": 78.1,
+          "color": "#2563eb"
+        },
+        {
+          "label": "FineMath-4+ (去污)",
+          "pct": 14.8,
+          "color": "#059669"
+        },
+        {
+          "label": "InfiWebMath-4+ (去污)",
+          "pct": 7.1,
+          "color": "#d97706"
+        }
+      ],
+      "command": "torchrun --nproc-per-node 4 -m gpt2.train --config gpt2/configs/gpt2-1p7b.json --data-dir /workspace/chenyu/code/data/bin-34b-math --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b 2>&1 | tee train-1p7b.log",
+      "evals": {
+        "GSM8K": "",
+        "MATH": "",
+        "MMLU": "",
+        "ARC-C": "",
+        "HellaSwag": "",
+        "PIQA": ""
+      },
+      "notes": "按 Chinchilla 20 tok/param 规划 34B token（65,000 steps × 524,288 tok/step，4×H100 预计约 4 天）。新版混合数据包 bin-34b-math 已打包并抽检通过，待启动训练。",
+      "created_at": "2026-12-02",
+      "updated_at": "2026-12-04 10:45"
     },
     {
       "id": "exp-baseline-gpt2-xl",
@@ -92,9 +150,21 @@
       "log_file": "prepare_34b_math.log",
       "target_tokens_b": 34.0,
       "data_mix": [
-        { "label": "FineWeb 网页 (折合总占比)", "pct": 78.1, "color": "#2563eb" },
-        { "label": "FineMath-4+ (折合 14.8% = 新增 12.9% + base 内含)", "pct": 14.8, "color": "#059669" },
-        { "label": "InfiWebMath-4+ (新增 7.1%)", "pct": 7.1, "color": "#d97706" }
+        {
+          "label": "FineWeb 网页 (折合总占比)",
+          "pct": 78.1,
+          "color": "#2563eb"
+        },
+        {
+          "label": "FineMath-4+ (折合 14.8% = 新增 12.9% + base 内含)",
+          "pct": 14.8,
+          "color": "#059669"
+        },
+        {
+          "label": "InfiWebMath-4+ (新增 7.1%)",
+          "pct": 7.1,
+          "color": "#d97706"
+        }
       ],
       "command": "python -m gpt2.prepare_data.prepare_mixture --input base=$W/bin-34b/train.bin:27.2 --input fm4=$W/finemath-clean-4plus:4.4 --input iwm4=$W/infiwebmath-clean-4plus:2.4 --max-tokens 34e9 --val-tokens 1e7 --out-dir $W/bin-34b-math",
       "evals": {},

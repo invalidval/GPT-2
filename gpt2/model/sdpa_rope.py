@@ -16,6 +16,32 @@ logging.basicConfig(level= logging.INFO)
 logger = logging.getLogger()
 import math
 
+from torch.utils.checkpoint import checkpoint
+
+def chunked_cross_entropy(hidden, weight, labels, chunk_size=512):
+    # hidden: (B, S-1, d_model), weight: (vocab, d_model), labels: (B, S-1)
+    h = hidden.reshape(-1, hidden.size(-1))      # (N, d_model), N = B * (S - 1)
+    y = labels.reshape(-1)                       # (N,)
+    n_tokens = y.numel()
+
+    def _chunk_loss(h_c, y_c, w):
+        logits = F.linear(h_c, w)                # 仅 (chunk_size, vocab)
+        return F.cross_entropy(logits.float(), y_c, reduction="sum")
+
+    total_loss = 0.0
+    for i in range(0, n_tokens, chunk_size):
+        h_c = h[i : i + chunk_size]
+        y_c = y[i : i + chunk_size]
+        if torch.is_grad_enabled():
+            # 训练时: 用 checkpoint 丢弃每块的 logits, 反向时逐块重算
+            loss_c = checkpoint(_chunk_loss, h_c, y_c, weight, use_reentrant=False)
+        else:
+            # 验证时 (@torch.no_grad): 直接算, 不会保存计算图
+            loss_c = _chunk_loss(h_c, y_c, weight)
+        total_loss = total_loss + loss_c
+
+    return total_loss / n_tokens
+
 class Conv1D(nn.Module):
     def __init__(self, nx, nf): #nx :输入维度,  nf: 输出维度
         super().__init__()
@@ -112,13 +138,15 @@ def precompute_freqs_cis(d_head, max_seq_len, base=10000.0):
     theta = 1.0 / (base ** (torch.arange(0, d_head, 2).float() / d_head))
     pos = torch.arange(max_seq_len).float()
     m_theta = torch.outer(pos, theta)                     # (max_seq_len, d_head // 2)
-    return torch.polar(torch.ones_like(m_theta), m_theta) # complex64
+    # 以 float32 实数形式保存 (..., 2), 避免 DDP 初始化时 NCCL 不支持广播 complex64 buffer
+    return torch.view_as_real(torch.polar(torch.ones_like(m_theta), m_theta))
 
 def apply_rotary_emb(x, freqs_cis):
     # x: (B, H, S, d_head)
-    # freqs_cis: (S, d_head // 2) 或 (B, S, d_head // 2)
-    freqs = freqs_cis[None, None, :, :] if freqs_cis.ndim == 2 else freqs_cis[:, None, :, :]
+    # freqs_cis: (S, d_head // 2, 2) 或 (B, S, d_head // 2, 2)
     with torch.autocast(device_type=x.device.type, enabled=False):
+        freqs = torch.view_as_complex(freqs_cis.float().contiguous())
+        freqs = freqs[None, None, :, :] if freqs.ndim == 2 else freqs[:, None, :, :]
         x_reshaped = x.float().contiguous().reshape(*x.shape[:-1], -1, 2)
         x_complex = torch.view_as_complex(x_reshaped)
         x_out = torch.view_as_real(x_complex * freqs).flatten(3)
@@ -164,14 +192,9 @@ class GPT2(nn.Module):
 
         inp = self.drop(self.wte(src))
         for i in range(self.nlayers): inp = self.h[i](inp, freqs_cis)
-        inp     = self.ln_f(inp)
-        logits  = self.out(inp)
-        outputs = (logits,) + (inp,)
-        
+        inp = self.ln_f(inp)
+
         if labels is not None:
-            shift_logits = logits[..., :-1, :].contiguous()
-            shift_labels = labels[..., 1:].contiguous()
-            loss = self.loss_fn(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
-            outputs = (loss,) + outputs
-            return outputs
-        return logits
+            loss = chunked_cross_entropy(inp[..., :-1, :], self.out.weight, labels[..., 1:])
+            return (loss,)
+        return self.out(inp)

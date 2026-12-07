@@ -706,11 +706,89 @@ code {
 }
 
 .runs-list {
+  flex: 1 1 auto;
+  min-height: 140px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+/* 曲线数据源分组（Clash 代理组风格） */
+.run-group {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.run-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+}
+
+.run-group.collapsed .run-group-head {
+  border-bottom: none;
+}
+
+.run-group-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-group-name {
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.run-group-sub {
+  margin-left: 6px;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.chevron {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 4px;
+  cursor: pointer;
+  transition: transform 0.15s;
+}
+
+.run-group.collapsed .chevron {
+  transform: rotate(-90deg);
+}
+
+.run-group-body {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
-  max-height: 540px;
+  padding: 8px;
+}
+
+.run-group.collapsed .run-group-body {
+  display: none;
+}
+
+.group-toggle-btn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  font-size: 11px;
 }
 
 .run-item {

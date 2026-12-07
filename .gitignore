@@ -5,3 +5,4 @@ weight/
 __pycache__
 *.egg-info
 *.log
+evalenv/

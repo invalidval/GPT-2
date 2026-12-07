@@ -1,16 +1,25 @@
 '''
-数据并行，程序会为每个GPU创建一个进程，每个进程中有对应的模型和优化器本地副本，并且每个优化器上不仅模型参数相同（有相关的扩展优化技术对模型参数进行分片，如FSDP，后面会进行介绍），
-优化器的随机数种子也相同。DDP会在训练过程内部维持这种同步。每个不同的进程中会接受到不同的数据集样本采样（即Data Parallel，数据并行）。
+FSDP（Fully Sharded Data Parallel）数据并行训练脚本：
+默认使用 SHARD_GRAD_OP（等价 ZeRO-2，切分优化器状态和梯度，权重不切分，通信量与 DDP 相同）；
+也可在 config 的 train.sharding_strategy 中切换为 full_shard（ZeRO-3）或 no_shard（DDP）。
 '''
 
 import torch
 import torch.multiprocessing as mp
 from torch.utils.data.distributed import DistributedSampler
 from torch.utils.data import Dataset, DataLoader
-from torch.nn.parallel import DistributedDataParallel as DDP
 
 import torch.distributed as dist
 from torch.distributed import init_process_group, destroy_process_group
+from torch.distributed.fsdp import (
+    FullyShardedDataParallel as FSDP,
+    ShardingStrategy,
+    MixedPrecision,
+    StateDictType,
+    FullStateDictConfig,
+    FullOptimStateDictConfig,
+)
+from torch.distributed.fsdp.wrap import transformer_auto_wrap_policy
 from torch.utils.tensorboard import SummaryWriter
 
 import os
@@ -18,7 +27,11 @@ import math
 import re
 import sys
 import time
+import logging
 import numpy as np
+
+# 屏蔽 PyTorch 2.2 FSDP 保存优化器状态时逐层刷屏的 CUDA Memory Summary 警告
+logging.getLogger("torch.distributed.fsdp._optim_utils").setLevel(logging.ERROR)
 
 import argparse, json
 
@@ -85,6 +98,7 @@ def ddp_setup(rank, world_size):
     # os.environ["MASTER_PORT"] = "12355"
 
     torch.cuda.set_device(rank)
+    # torch.cuda.set_per_process_memory_fraction(0.100, rank)  # 80GB × 0.08 ≈ 限制 PyTorch 最多申请 6.4GB
 
     init_process_group(backend = "nccl", rank = rank, world_size = world_size)
 
@@ -119,68 +133,104 @@ def prune_checkpoints(path, keep_last):
     for s in steps[:-keep_last]:
         os.remove(os.path.join(path, f"checkpoint_{s}.pt"))
 
+SHARDING_STRATEGIES = {
+    "shard_grad_op": ShardingStrategy.SHARD_GRAD_OP,  # ≈ ZeRO-2: 切分优化器状态 + 梯度
+    "full_shard":    ShardingStrategy.FULL_SHARD,     # ≈ ZeRO-3: 连权重也按 TransformerBlock 切分
+    "no_shard":      ShardingStrategy.NO_SHARD,       # ≈ DDP: 不切分
+}
+
+def wrap_fsdp(model, gpu_id, dtype="float32", strategy_name="shard_grad_op"):
+    if strategy_name not in SHARDING_STRATEGIES:
+        raise ValueError(f"不支持的 sharding_strategy: {strategy_name}")
+
+    if dtype == "bfloat16":
+        # param 用 bf16 前向/反向; reduce 用 fp32 保证跨卡归约精度; buffer 用 fp32 保护 RoPE 的 freqs_cis
+        mp_policy = MixedPrecision(
+            param_dtype=torch.bfloat16,
+            reduce_dtype=torch.float32,
+            buffer_dtype=torch.float32,
+        )
+    elif dtype == "float32":
+        mp_policy = None
+    else:
+        raise ValueError(f"不支持的 dtype: {dtype}")
+
+    # 每个 TransformerBlock 单独作为一个 FSDP 单元; wte 和 out 留在同一个根 FSDP 单元内,保持 weight tying
+    auto_wrap_policy = partial(
+        transformer_auto_wrap_policy,
+        transformer_layer_cls={type(model.h[0])},
+    )
+
+    return FSDP(
+        model,
+        sharding_strategy=SHARDING_STRATEGIES[strategy_name],
+        auto_wrap_policy=auto_wrap_policy,
+        mixed_precision=mp_policy,
+        device_id=gpu_id,
+        sync_module_states=True,   # 像 DDP 一样把 rank 0 的初始权重广播给所有卡
+        use_orig_params=True,
+        limit_all_gathers=True,    # 限制同时在途的 all-gather,削通信缓冲峰值显存
+    )
+
 class Trainer:
-    def __init__(self, model, train_data, optimizer, gpu_id, save_every, dtype="float32", val_data = None, writer = None):
+    def __init__(self, model, train_data, optimizer, gpu_id, save_every, val_data = None, writer = None):
         self.gpu_id = gpu_id
-        self.model = model.to(gpu_id)
+        self.model = model         # 已经由 wrap_fsdp 封装好的 FSDP 模型
         self.train_data = train_data
         self.val_data = val_data
         self.writer = writer
         self.t_last = None
         self.optimizer  = optimizer
         self.save_every = save_every
-
-        self.model = DDP(model, device_ids = [gpu_id]) # 将模型封装进GPU
-        if dtype == "bfloat16":
-            self.autocast = partial(torch.autocast, "cuda", dtype=torch.bfloat16)
-        elif dtype == "float32":
-            self.autocast = nullcontext       # 不开混合精度,行为和现在一样
-        else:
-            raise ValueError(f"不支持的 dtype: {dtype}")
     
     def _save_checkpoint(self, step, epoch, path, keep_last = 3):
-        os.makedirs(path, exist_ok=True)
-        ckp = {
-            "model": self.model.module.state_dict(), # 模型 当前的参数状态
-            "optimizer": self.optimizer.state_dict(),
-            "step": step,
-            "epoch": epoch,
-        
-        }
-        PATH = os.path.join(path, f"checkpoint_{step}.pt")
-        torch.save(ckp, PATH)
-        print(f"Step {step} | checkpoint saved at {PATH}", flush = True)
-        prune_checkpoints(path, keep_last)
+        # FSDP 保存时必须所有 rank 一起进入以聚合分片,只在 rank 0 的 CPU 上落盘
+        save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+        optim_policy = FullOptimStateDictConfig(offload_to_cpu=True, rank0_only=True)
+        with FSDP.state_dict_type(self.model, StateDictType.FULL_STATE_DICT, save_policy, optim_policy):
+            model_state = self.model.state_dict()
+            optim_state = FSDP.optim_state_dict(self.model, self.optimizer)
+
+        if self.gpu_id == 0:
+            os.makedirs(path, exist_ok=True)
+            ckp = {
+                "model": model_state,
+                "optimizer": optim_state,
+                "step": step,
+                "epoch": epoch,
+            }
+            PATH = os.path.join(path, f"checkpoint_{step}.pt")
+            torch.save(ckp, PATH)
+            print(f"Step {step} | checkpoint saved at {PATH}", flush = True)
+            prune_checkpoints(path, keep_last)
+        dist.barrier()
 
     def _load_checkpoint(self, path):
         ckp = torch.load(path, map_location = "cpu")
-
-        self.model.module.load_state_dict(ckp["model"])
-        self.optimizer.load_state_dict(ckp["optimizer"])
-        for state in self.optimizer.state.values():
-            for k,v in state.items():
-                if isinstance(v, torch.Tensor):
-                    state[k] = v.to(self.gpu_id)
-        st = next(iter(self.optimizer.state.values()))
-        print(f"[rank {self.gpu_id}] exp_avg on {st['exp_avg'].device}", flush=True)
+        with FSDP.state_dict_type(self.model, StateDictType.FULL_STATE_DICT):
+            self.model.load_state_dict(ckp["model"])
+            optim_state = FSDP.optim_state_dict_to_load(
+                model=self.model,
+                optim=self.optimizer,
+                optim_state_dict=ckp["optimizer"],
+            )
+            self.optimizer.load_state_dict(optim_state)
 
         print(f"[rank {self.gpu_id}] resumed from {path} "
               f"(step {ckp['step']}, epoch {ckp['epoch']})", flush=True)
+        st = next(iter(self.optimizer.state.values()))
+        print(f"[rank {self.gpu_id}] optim step={float(st['step'])}, exp_avg norm={st['exp_avg'].norm():.4f}")
         return ckp["step"], ckp["epoch"]
         
     
     def _micro_step(self, x, sync):
         x = x.to(self.gpu_id, non_blocking= True)
-        with self.autocast():
+        # FSDP 的 no_sync() 必须同时包住 forward 和 backward
+        ctx = nullcontext() if sync else self.model.no_sync()
+        with ctx:
             output = self.model(x, labels = x)
-            loss = output[0]
-        loss = loss / self.grad_accum
-
-        if sync:
+            loss = output[0] / self.grad_accum
             loss.backward()
-        else:
-            with self.model.no_sync():
-                loss.backward()
 
         return loss.detach()
 
@@ -191,8 +241,7 @@ class Trainer:
         total, n = 0.0, 0
         for x in self.val_data:
             x = x.to(self.gpu_id, non_blocking=True)
-            with self.autocast():
-                total += self.model(x, labels=x)[0].item()
+            total += self.model(x, labels=x)[0].item()
             n += 1
         avg = torch.tensor(total / max(1, n), device=self.gpu_id)
         dist.all_reduce(avg)                    # 各卡求和
@@ -209,13 +258,14 @@ class Trainer:
             epoch += 1
     
     def train(self, max_steps, peak_lr = 6e-4, warmup = 200, resume = None, save_ckpt_path = "ckpt", grad_accum = 1, keep_last = 3, val_every = 500,
-            tokens_per_step = 0):
+            tokens_per_step = 0, grad_clip = 1.0):
         self.model.train()
         self.grad_accum = grad_accum
         self.epoch = 0
         step = 0
         if resume:
             step, self.epoch = self._load_checkpoint(resume)
+            self.epoch += 1
             step += 1
 
         batches = self._iter_batches(self.epoch)
@@ -231,12 +281,14 @@ class Trainer:
                 l = self._micro_step(next(batches), sync = (micro == grad_accum - 1))
                 loss = l if loss is None else loss + l
 
-            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+            # FSDP 下必须用 model.clip_grad_norm_,才会跨卡统计全局梯度范数
+            grad_norm = self.model.clip_grad_norm_(grad_clip)
             self.optimizer.step()
             self.optimizer.zero_grad(set_to_none = True)
 
             if self.gpu_id == 0 and step % 50 == 0:
-                print(f"step {step:5d} | loss {loss.item():.4f} | lr {lr:.2e}")
+                peak_gb = torch.cuda.max_memory_allocated() / 1e9
+                print(f"step {step:5d} | loss {loss.item():.4f} | lr {lr:.2e} | peak mem {peak_gb:.2f}GB")
 
             if self.val_data is not None and step % val_every == 0:
                 val = self._val_loss()
@@ -250,11 +302,12 @@ class Trainer:
                 self.writer.add_scalar("train/loss", loss.item(), step)       # 这一步所有 micro-batch 的平均
                 self.writer.add_scalar("train/lr", lr, step)
                 self.writer.add_scalar("train/grad_norm", float(grad_norm), step)   # 裁剪前的梯度范数,长期远小于 1 说明裁剪没起作用
+                self.writer.add_scalar("train/peak_mem_gb", torch.cuda.max_memory_allocated() / 1e9, step)
                 if self.t_last is not None and tokens_per_step:
                     self.writer.add_scalar("train/tokens_per_sec", tokens_per_step / (now - self.t_last), step)
                 self.t_last = now
 
-            if self.gpu_id == 0 and step % self.save_every == 0:
+            if step and step % self.save_every == 0 or step + 1 == max_steps:
                 self._save_checkpoint(step, self.epoch, save_ckpt_path, keep_last)
             step += 1
 
@@ -317,9 +370,13 @@ def main():
         if local_rank == 0:
             print("没有指定 --data-dir,使用随机 token 假数据", flush=True)
 
+    # 必须先用 FSDP 封装切分参数,再用分片后的 model.parameters() 创建 optimizer
+    strategy_name = t.get("sharding_strategy", "shard_grad_op")
+    model = wrap_fsdp(model, local_rank, dtype=t.get("dtype", "float32"), strategy_name=strategy_name)
+
     optimizer = torch.optim.AdamW(model.parameters(), lr = t["max_lr"],
-    weight_decay=t["weight_decay"],
-    betas = (t["beta1"], t["beta2"]))
+                                  weight_decay = t["weight_decay"],
+                                  betas = (t["beta1"], t["beta2"]))
 
     tokens_per_step = micro_batch * seq_len * world_size * grad_accum
 
@@ -332,13 +389,12 @@ def main():
         print(f"TensorBoard 日志: {writer.log_dir}", flush=True)
 
     if local_rank == 0:
-        print(f"每步 {micro_batch} × {seq_len} × {world_size} 卡 × 累积 {grad_accum} = "
+        print(f"FSDP({strategy_name}) | 每步 {micro_batch} × {seq_len} × {world_size} 卡 × 累积 {grad_accum} = "
               f"{tokens_per_step} token;共 {t['total_steps']} 步 = "
               f"{tokens_per_step * t['total_steps'] / 1e9:.2f}B token", flush=True)
 
     trainer = Trainer(model, loader, optimizer, local_rank,
                       save_every = t.get("save_every", 500),
-                      dtype = t.get("dtype", "float32"),
                       val_data = val_loader,
                       writer = writer)
 
@@ -347,7 +403,8 @@ def main():
                   save_ckpt_path = args.save_ckpt_path,
                   grad_accum = grad_accum, keep_last = t.get("keep_last", 3),
                   val_every = t.get("val_every", 500),
-                  tokens_per_step = micro_batch * seq_len * world_size * grad_accum)
+                  tokens_per_step = micro_batch * seq_len * world_size * grad_accum,
+                  grad_clip = t.get("grad_clip", 1.0))
 
     destroy_process_group()
     

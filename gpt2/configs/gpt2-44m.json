@@ -1,0 +1,32 @@
+{
+    "_comment": "2GB 级显存小实验配置: 6层 d_model=256 + Qwen 词表(151936)。词嵌入占 38.9M + 主干 4.7M ≈ 43.6M 参数。1/2/4/8 卡均整除 batch_tokens",
+    "nlayers": 6,
+    "n_ctx": 1024,
+    "d_model": 256,
+    "n_head": 4,
+    "vcb_sz": 151936,
+    "dropout": 0.0,
+    "scale": true,
+
+    "tokenizer": "Qwen/Qwen2.5-1.5B",
+    "eos_id": 151643,
+
+    "train": {
+        "total_steps": 4000,
+        "max_lr": 1e-3,
+        "min_lr": 1e-4,
+        "warmup_steps": 200,
+        "weight_decay": 0.1,
+        "beta1": 0.9,
+        "beta2": 0.95,
+        "grad_clip": 1.0,
+        "batch_tokens": 65536,
+        "seq_len": 512,
+        "micro_batch": 1,
+        "save_every": 1000,
+        "keep_last": 2,
+        "val_every": 250,
+        "dtype": "bfloat16",
+        "sharding_strategy": "shard_grad_op"
+    }
+}

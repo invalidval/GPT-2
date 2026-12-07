@@ -23,7 +23,7 @@
         "batch_tokens": 524288,
         "seq_len": 1024,
         "micro_batch": 16,
-        "save_every": 2000,
+        "save_every": 500,
         "keep_last": 3,
         "val_every": 500,
         "dtype": "bfloat16"

@@ -22,13 +22,13 @@ tmux new -s train
 
 source /workspace/chenyu/venvs/train/bin/activate
 cd /workspace/chenyu/code/handmake
-export CUDA_VISIBLE_DEVICES=<空闲卡的编号,逗号分隔>
+export CUDA_VISIBLE_DEVICES=0,1,6,7
 
 torchrun --nproc-per-node 4 -m gpt2.train \
     --config gpt2/configs/gpt2-124m.json \
     --data-dir /workspace/chenyu/code/data/bin-8b \
     --save-ckpt-path /workspace/chenyu/code/ckpts/124m \
-    2>&1 | tee train-124m.log
+    --resume /workspace/chenyu/code/ckpts/124m/checkpoint_0.pt
 
 tmux new -s tb
 tensorboard --logdir /workspace/chenyu/code/ckpts --port 6006 --host 0.0.0.0
@@ -43,9 +43,46 @@ tensorboard --logdir /workspace/chenyu/code/ckpts --port 6006 --host 0.0.0.0
 ## 34b(1.7b)训练训练:
 
 ```bash
-torchrun --nproc-per-node 4 -m gpt2.train \
+torchrun --nproc-per-node 2 -m gpt2.train \
     --config gpt2/configs/gpt2-1p7b.json \
     --data-dir /workspace/chenyu/code/data/bin-34b-math \
     --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b \
+    --resume /workspace/chenyu/code/ckpts/1p7b/checkpoint_20000.pt \
     2>&1 | tee train-1p7b.log
 ```
+
+44m
+```bash
+torchrun --nproc-per-node 4 -m gpt2.train \
+    --config gpt2/configs/gpt2-44m.json \
+    --data-dir /workspace/chenyu/code/data/bin-8b \
+    --save-ckpt-path /workspace/chenyu/code/ckpts/44m \
+    2>&1 | tee train-44m.log
+```
+
+```
+torchrun --nproc-per-node 4 -m gpt2.train \
+    --config gpt2/configs/gpt2-44m.json \
+    --data-dir /workspace/chenyu/code/data/bin-8b \
+    --save-ckpt-path /workspace/chenyu/code/ckpts/44m \
+    2>&1 | tee train-44m.log
+```
+
+```
+python3 -m gpt2.loader.myloader --config gpt2/configs/gpt2-44m.json \
+    --ckpt ../ckpts/44m/checkpoint_3999.pt
+```
+
+
+cd /workspace/chenyu/code/handmake
+while true; do
+    LATEST=$(ls -t /workspace/chenyu/code/ckpts/1p7b/checkpoint_*.pt | head -1)
+    echo "== resuming from $LATEST"
+    torchrun --nproc_per_node=4 -m gpt2.train \
+        --config gpt2/configs/gpt2-1p7b.json \
+        --data-dir --data-dir /workspace/chenyu/code/data/bin-34b-math \
+        --save-ckpt-path /workspace/chenyu/code/ckpts/1p7b \
+        --resume "$LATEST" && break \
+        2>&1 | tee train-1p7b.log
+    echo "== crashed, restart in 30s"; sleep 30
+done

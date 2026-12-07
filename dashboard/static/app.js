@@ -32,6 +32,7 @@
     timerId: null,
     selectedLog: "",
     rawLogLines: [],
+    collapsedGroups: new Set(JSON.parse(localStorage.getItem("pretrain-lab-collapsed-groups") || "[]")),
   };
 
   const $ = (id) => document.getElementById(id);
@@ -394,6 +395,63 @@
   }
 
   // ==================== Tab 2: 实时曲线与 Canvas 绘图 ====================
+  function deriveRunGroups(runs) {
+    // 按实验/模型分组曲线源：TB 目录取 ckpt 子目录名，日志按 train-<name>.log 命名推断，
+    // 并用 experiments.json 的 ckpt_group / log_file 绑定补充展示名与状态
+    const exps = state.overview?.experiments || [];
+    const expByGroup = new Map();
+    const logToGroup = new Map();
+    exps.forEach((e) => {
+      if (e.ckpt_group) expByGroup.set(String(e.ckpt_group).toLowerCase(), e);
+    });
+    exps.forEach((e) => {
+      if (e.ckpt_group && e.log_file) logToGroup.set(e.log_file, String(e.ckpt_group).toLowerCase());
+    });
+    const expOrder = new Map(exps.map((e, i) => [e.id, i]));
+
+    const specialMeta = {
+      "data-prep": { sub: "prepare_mixture / decontaminate 输出", order: 900 },
+      root: { sub: "直接位于 ckpt 根目录", order: 910 },
+      other: { sub: "未识别归属的日志", order: 990 },
+    };
+
+    const groupKeyOf = (r) => {
+      if (r.source_type === "tensorboard") {
+        if (!r.name.includes("/")) return "root";
+        const seg = r.name.split("/tb/")[0];
+        return (seg.includes("/") ? seg.split("/")[0] : seg).toLowerCase() || "root";
+      }
+      if (logToGroup.has(r.name)) return logToGroup.get(r.name);
+      const m = r.name.match(/^train[-_](.+)\.log$/i);
+      if (m) return m[1].toLowerCase();
+      if (/^prepare/i.test(r.name)) return "data-prep";
+      return "other";
+    };
+
+    const groups = new Map();
+    runs.forEach((r) => {
+      const key = groupKeyOf(r);
+      if (!groups.has(key)) {
+        const exp = expByGroup.get(key);
+        let sub = "", order = 950, status = "";
+        if (exp) {
+          sub = exp.model_tag || exp.name;
+          order = expOrder.has(exp.id) ? expOrder.get(exp.id) : 950;
+          status = exp.status;
+        } else if (specialMeta[key]) {
+          sub = specialMeta[key].sub;
+          order = specialMeta[key].order;
+        }
+        groups.set(key, { key, label: key, sub, order, status, runs: [] });
+      }
+      groups.get(key).runs.push(r);
+    });
+
+    return Array.from(groups.values()).sort(
+      (a, b) => a.order - b.order || a.key.localeCompare(b.key)
+    );
+  }
+
   function renderRunsSidebar() {
     const runs = state.overview.runs || [];
     const q = ($("run-search").value || "").trim().toLowerCase();
@@ -405,21 +463,43 @@
       return;
     }
 
-    $("runs-list").innerHTML = filtered.map((r) => {
-      const checked = state.selectedRuns.has(r.id);
-      const color = runColor(r.id);
-      const loss = r.latest?.["train/loss"]?.value;
-      const typeLabel = r.source_type === "tensorboard" ? "TB" : "LOG";
-      return `
-        <div class="run-item ${checked ? "selected" : ""}" data-toggle-run="${escapeHtml(r.id)}">
-          <span class="run-color" style="background:${color}"></span>
-          <div class="run-info">
-            <div class="run-name">${escapeHtml(r.name)}</div>
-            <div class="run-meta mono">
-              [${typeLabel}] ${r.point_count > 0 ? `step ${fmtNum(r.max_step)} · ${r.point_count} pts` : "暂无标量"}
-              ${loss !== undefined ? `<br/>loss ${loss.toFixed(4)} · ${fmtTime(r.updated_at)}` : `<br/>${fmtTime(r.updated_at)}`}
+    const groups = deriveRunGroups(filtered);
+    $("runs-list").innerHTML = groups.map((g) => {
+      const collapsed = state.collapsedGroups.has(g.key);
+      const allSel = g.runs.every((r) => state.selectedRuns.has(r.id));
+      const st = g.status ? (STATUS_META[g.status] || null) : null;
+
+      const items = g.runs.map((r) => {
+        const checked = state.selectedRuns.has(r.id);
+        const color = runColor(r.id);
+        const loss = r.latest?.["train/loss"]?.value;
+        const typeLabel = r.source_type === "tensorboard" ? "TB" : "LOG";
+        return `
+          <div class="run-item ${checked ? "selected" : ""}" data-toggle-run="${escapeHtml(r.id)}">
+            <span class="run-color" style="background:${color}"></span>
+            <div class="run-info">
+              <div class="run-name">${escapeHtml(r.name)}</div>
+              <div class="run-meta mono">
+                [${typeLabel}] ${r.point_count > 0 ? `step ${fmtNum(r.max_step)} · ${r.point_count} pts` : "暂无标量"}
+                ${loss !== undefined ? `<br/>loss ${loss.toFixed(4)} · ${fmtTime(r.updated_at)}` : `<br/>${fmtTime(r.updated_at)}`}
+              </div>
             </div>
+          </div>`;
+      }).join("");
+
+      return `
+        <div class="run-group ${collapsed ? "collapsed" : ""}">
+          <div class="run-group-head">
+            <button class="chevron" data-group-collapse="${escapeHtml(g.key)}" title="展开 / 折叠">▼</button>
+            <div class="run-group-title" data-group-collapse="${escapeHtml(g.key)}">
+              <span class="run-group-name mono">${escapeHtml(g.label)}</span>
+              ${g.sub ? `<span class="run-group-sub">${escapeHtml(g.sub)}</span>` : ""}
+            </div>
+            ${st ? `<span class="badge ${st.cls}">${st.label}</span>` : ""}
+            <span class="badge mono" title="该分组下曲线源数量">${g.runs.length}</span>
+            <button class="btn btn-sm btn-ghost group-toggle-btn" data-group-toggle-all="${escapeHtml(g.key)}">${allSel ? "全不选" : "全选"}</button>
           </div>
+          <div class="run-group-body">${items}</div>
         </div>`;
     }).join("");
   }
@@ -1021,6 +1101,33 @@
     });
 
     $("runs-list").addEventListener("click", (e) => {
+      const collapseTarget = e.target.closest("[data-group-collapse]");
+      if (collapseTarget) {
+        const key = collapseTarget.dataset.groupCollapse;
+        if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key);
+        else state.collapsedGroups.add(key);
+        localStorage.setItem(
+          "pretrain-lab-collapsed-groups",
+          JSON.stringify(Array.from(state.collapsedGroups))
+        );
+        renderRunsSidebar();
+        return;
+      }
+
+      const allBtn = e.target.closest("[data-group-toggle-all]");
+      if (allBtn) {
+        const groupEl = allBtn.closest(".run-group");
+        const ids = Array.from(groupEl.querySelectorAll("[data-toggle-run]")).map(
+          (el) => el.dataset.toggleRun
+        );
+        const allSel = ids.every((id) => state.selectedRuns.has(id));
+        ids.forEach((id) => (allSel ? state.selectedRuns.delete(id) : state.selectedRuns.add(id)));
+        state.zoomX = null;
+        renderRunsSidebar();
+        refreshSelectedRunSeries();
+        return;
+      }
+
       const item = e.target.closest("[data-toggle-run]");
       if (!item) return;
       const id = item.dataset.toggleRun;
