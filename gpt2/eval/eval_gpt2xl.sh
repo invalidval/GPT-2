@@ -12,6 +12,7 @@ WEIGHT_DIR=${WEIGHT_DIR:-/workspace/chenyu/code/handmake/weight/gpt2-xl}   # 已
 VENV_DIR=${VENV_DIR:-/root/evalenv-xl}   # venv 放容器本地盘:JuiceFS 上装 lm-eval 会因 1.5 万个小文件卡死(2026-12-07 实测);本地盘重建也只要几十秒,脚本缺了会自建
 RESULTS_DIR=${RESULTS_DIR:-/workspace/chenyu/code/handmake/results/gpt2-xl}
 GPU=${GPU:-0}                                                        # 挑空闲或显存富余的卡
+RUN_GROUPS=${RUN_GROUPS:-123}   # 跑哪些组:1=0-shot 选择题,2=5-shot 知识问答,3=数学;缓存先齐了哪组就可以先跑哪组。注意不能用 GROUPS 这个名字——那是 bash 内置的用户组数组,赋值无效
 TOKENIZER=${TOKENIZER:-$WEIGHT_DIR}                                  # tokenizer 文件已在 WEIGHT_DIR 里
 PROXY=${PROXY:-http://httpproxy.glm.ai:3128}
 PIP_INDEX=${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}   # 国内 PyPI 镜像,还可换阿里 mirrors.aliyun.com/pypi/simple/
@@ -72,11 +73,11 @@ run() {   # 用法: run 日志名 --tasks xxx [--num_fewshot N]
 }
 
 # 组1:选择题类,0-shot
-run group1_zeroshot --tasks arc_challenge,arc_easy,hellaswag,piqa,openbookqa,commonsense_qa,boolq --num_fewshot 0
+case "$RUN_GROUPS" in *1*) run group1_zeroshot --tasks arc_challenge,arc_easy,hellaswag,piqa,openbookqa,commonsense_qa,boolq --num_fewshot 0 ;; esac
 # 组2:知识与开放问答,5-shot
-run group2_5shot --tasks mmlu,triviaqa,nq_open --num_fewshot 5
+case "$RUN_GROUPS" in *2*) run group2_5shot --tasks mmlu,triviaqa,nq_open --num_fewshot 5 ;; esac
 # 组3:数学。不传 --num_fewshot,用任务自带模板(gsm8k 5-shot CoT / minerva_math 4-shot)
-run group3_math --tasks gsm8k,minerva_math
+case "$RUN_GROUPS" in *3*) run group3_math --tasks gsm8k,minerva_math ;; esac
 
 echo "全部完成。结果 JSON 在 $RESULTS_DIR 下:"
 find "$RESULTS_DIR" -name "results*.json"

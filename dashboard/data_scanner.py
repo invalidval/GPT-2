@@ -374,6 +374,72 @@ def tail_log_file(logs_dir: str, filename: str, lines: int = 120) -> Optional[Di
         return None
 
 
+def scan_eval_results(results_dir: str) -> Dict[str, Any]:
+    """扫描 lm-evaluation-harness 的输出 JSON，按「模型 × 运行」聚合各评测任务的分数。
+
+    目录约定：results_dir/<模型名>/<运行名>/results_*.json
+    运行名通常是 checkpoint_24000 这类标签（同一模型不同 ckpt 评测多次），
+    也可以是 lm-eval 0.4.3 自动生成的 model_args 清洗目录。
+    同一 (模型, 运行, 任务) 出现多个时间戳文件时保留修改时间最新的一份。
+    """
+    empty: Dict[str, Any] = {"available": False, "results_dir": results_dir or "", "models": {}}
+    if not results_dir or not os.path.isdir(results_dir):
+        return empty
+
+    models: Dict[str, Any] = {}
+    pattern = os.path.join(results_dir, "*", "**", "*.json")
+    for fp in sorted(glob.glob(pattern, recursive=True)):
+        try:
+            with open(fp, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        res = data.get("results")
+        if not isinstance(res, dict) or not res:
+            continue  # 不是 lm-eval 的结果文件
+        rel = os.path.relpath(fp, results_dir)
+        parts = rel.split(os.sep)
+        model = parts[0]
+        run_label = os.sep.join(parts[1:-1]) or "default"
+        try:
+            mtime = os.path.getmtime(fp)
+        except OSError:
+            continue
+        nshot = data.get("n-shot") if isinstance(data.get("n-shot"), dict) else {}
+
+        entry = models.setdefault(model, {"tasks": {}, "runs": set(), "updated_at": 0.0})
+        entry["runs"].add(run_label)
+        entry["updated_at"] = max(entry["updated_at"], mtime)
+        for task, metrics in res.items():
+            if not isinstance(metrics, dict):
+                continue
+            cleaned: Dict[str, float] = {}
+            for k, v in metrics.items():
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    continue
+                key = k[: -len(",none")] if k.endswith(",none") else k
+                head = key.split(",")[0]
+                if not head or head == "alias" or head.endswith("_stderr"):
+                    continue
+                cleaned[key] = float(v)
+            if not cleaned:
+                continue
+            shot = nshot.get(task)
+            record = {
+                "metrics": cleaned,
+                "few_shot": int(shot) if isinstance(shot, (int, float)) and not isinstance(shot, bool) else None,
+                "mtime": mtime,
+            }
+            task_entry = entry["tasks"].setdefault(task, {"runs": {}})
+            prev = task_entry["runs"].get(run_label)
+            if prev is None or mtime >= prev["mtime"]:
+                task_entry["runs"][run_label] = record
+
+    for entry in models.values():
+        entry["runs"] = sorted(entry["runs"])
+    return {"available": True, "results_dir": results_dir, "models": models}
+
+
 def query_gpu_status() -> Dict[str, Any]:
     """调用 nvidia-smi 读取实时显卡状态；本地 Mac 或无卡环境自动降级。"""
     try:

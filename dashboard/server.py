@@ -33,6 +33,7 @@ from data_scanner import (  # noqa: E402
     scan_checkpoints,
     scan_configs,
     scan_datasets,
+    scan_eval_results,
     scan_logs,
     scan_runs,
     tail_log_file,
@@ -70,6 +71,7 @@ class DashboardContext:
         self.data_dir = resolve_path(base_dir, paths.get("data_dir", "../../data"))
         self.ckpt_dir = resolve_path(base_dir, paths.get("ckpt_dir", "../../ckpts"))
         self.logs_dir = resolve_path(base_dir, paths.get("logs_dir", ".."))
+        self.results_dir = resolve_path(base_dir, paths.get("results_dir", "../results"))
         self.experiments_file = resolve_path(
             base_dir, paths.get("experiments_file", "./experiments.json")
         )
@@ -161,6 +163,7 @@ class DashboardContext:
                     "data_dir": self.data_dir,
                     "ckpt_dir": self.ckpt_dir,
                     "logs_dir": self.logs_dir,
+                    "results_dir": self.results_dir,
                     "experiments_file": self.experiments_file,
                 },
             },
@@ -172,6 +175,7 @@ class DashboardContext:
             "checkpoints": checkpoints,
             "logs": logs,
             "gpu": gpu,
+            "eval_results": scan_eval_results(self.results_dir),
         }
 
 
@@ -318,6 +322,7 @@ def main():
     ap.add_argument("--data-dir", default=None, help="覆盖数据包根目录（含 */meta.json）")
     ap.add_argument("--ckpt-dir", default=None, help="覆盖 checkpoint 与 TensorBoard 根目录")
     ap.add_argument("--logs-dir", default=None, help="覆盖训练日志 *.log 目录")
+    ap.add_argument("--results-dir", default=None, help="覆盖 lm-eval 评测结果根目录（results/<模型>/...）")
     ap.add_argument("--experiments-file", default=None, help="覆盖实验记录 JSON 文件路径")
     args = ap.parse_args()
 
@@ -334,6 +339,8 @@ def main():
         paths["ckpt_dir"] = args.ckpt_dir
     if args.logs_dir:
         paths["logs_dir"] = args.logs_dir
+    if args.results_dir:
+        paths["results_dir"] = args.results_dir
     if args.experiments_file:
         paths["experiments_file"] = args.experiments_file
 
@@ -355,6 +362,7 @@ def main():
     print(f"  数据包目录   : {ctx.data_dir}", flush=True)
     print(f"  Ckpt / TB    : {ctx.ckpt_dir}", flush=True)
     print(f"  日志目录     : {ctx.logs_dir}", flush=True)
+    print(f"  评测结果目录 : {ctx.results_dir}", flush=True)
     print(f"  实验记录文件 : {ctx.experiments_file}", flush=True)
     print("=" * 62, flush=True)
 

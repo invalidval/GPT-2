@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-04T10:46:04",
+  "updated_at": "2026-12-07T06:57:04",
   "experiments": [
     {
       "id": "exp-44m-fsdp-pilot",
@@ -35,7 +35,7 @@
       },
       "notes": "2GB 级显存小实验：首次启用 FSDP(shard_grad_op)，seq_len 512、batch_tokens 65,536、峰值显存仅 ~1.34GB/卡，验证小卡/共享卡环境下的训练可行性。4000 步 = 0.26B token（流程验证用量，非 Chinchilla 配比）。2026-12-03 启动，step 0 loss 11.96 → step 1000 loss ~4.9，曲线与日志已自动关联（tb/1203-085452 与 train-44m.log）。",
       "created_at": "2026-12-03",
-      "updated_at": "2026-12-03 09:46"
+      "updated_at": "2026-12-07 06:56"
     },
     {
       "id": "exp-124m-8b",
@@ -71,7 +71,7 @@
       },
       "notes": "小模型先导实验（约 40 tok/param），用于验证 DDP + bf16 + SDPA Flash Attention 全流程、显存占用与吞吐量。当前使用早期数据包（10% 数学配比），后续可决定是否换用新版 21.9% 数学配比。",
       "created_at": "2026-12-01",
-      "updated_at": "2026-12-04 10:46"
+      "updated_at": "2026-12-07 06:56"
     },
     {
       "id": "exp-1p7b-34b-math22",
@@ -112,12 +112,12 @@
       },
       "notes": "按 Chinchilla 20 tok/param 规划 34B token（65,000 steps × 524,288 tok/step，4×H100 预计约 4 天）。新版混合数据包 bin-34b-math 已打包并抽检通过，待启动训练。",
       "created_at": "2026-12-02",
-      "updated_at": "2026-12-04 10:45"
+      "updated_at": "2026-12-07 06:56"
     },
     {
       "id": "exp-baseline-gpt2-xl",
       "name": "OpenAI GPT-2 XL (1.5B) 官方权重评测基线",
-      "status": "planned",
+      "status": "running",
       "model_tag": "GPT-2 XL · 1.56B (48L×1600d)",
       "config_file": "",
       "dataset_pack": "",
@@ -136,7 +136,8 @@
         "PIQA": ""
       },
       "notes": "同架构官方预训练基线（48 层 × 1600 维 × 25 头，GPT-2 原版 50,257 词表，约 1.56B 参数，OpenAI WebText 语料）。用 lm-eval 跑核心 6 项评测集（GSM8K / MATH / MMLU / ARC-C / HellaSwag / PIQA）及可选 QA 集，作为自训 1.7B 模型的横向对照基线。",
-      "created_at": "2026-12-02"
+      "created_at": "2026-12-02",
+      "updated_at": "2026-12-07 06:57"
     },
     {
       "id": "exp-data-bin-34b-math",

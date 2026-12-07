@@ -12,6 +12,34 @@
     failed: { label: "失败", cls: "status-failed" },
   };
 
+  // 评测集元数据：与 lm-eval 0.4.3 任务名对应（eval_plan.md 三组协议）
+  const EVAL_SETS = [
+    { key: "hellaswag", name: "HellaSwag", group: "组1 · 0-shot 选择题", format: "4 选 1 句子续写", shot: "0", metric: "acc_norm", n: 10042,
+      note: "常识推理续写：给句子前半段选最合理的结尾，负例由对抗式生成，acc_norm 按句子长度归一化。" },
+    { key: "arc_challenge", name: "ARC-Challenge", group: "组1 · 0-shot 选择题", format: "4 选 1 科学题", shot: "0", metric: "acc_norm", n: 1172,
+      note: "小学科学标准化考试中的难题子集（检索与词共现算法都答不对的题），考察真实推理。" },
+    { key: "arc_easy", name: "ARC-Easy", group: "组1 · 0-shot 选择题", format: "4 选 1 科学题", shot: "0", metric: "acc_norm", n: 2376,
+      note: "ARC 的基础题子集，作为 Challenge 的对照，base 模型也应拿到较高分数。" },
+    { key: "piqa", name: "PIQA", group: "组1 · 0-shot 选择题", format: "2 选 1 物理常识", shot: "0", metric: "acc", n: 1838,
+      note: "物理常识目标推理：给定目标选更合理的实现步骤（如“更好地分离蛋黄”），二选一。" },
+    { key: "openbookqa", name: "OpenBookQA", group: "组1 · 0-shot 选择题", format: "4 选 1 开卷科学", shot: "0", metric: "acc_norm", n: 500,
+      note: "基于开放书本科学事实的推理题，需要把核心科学常识应用到新场景。" },
+    { key: "commonsense_qa", name: "CommonsenseQA", group: "组1 · 0-shot 选择题", format: "5 选 1 常识问答", shot: "0", metric: "acc", n: 1221,
+      note: "日常常识问答，5 个候选高度混淆（概念图谱 ConceptNet 构建），lm-eval 0.4.3 注册名为 commonsense_qa。" },
+    { key: "boolq", name: "BoolQ", group: "组1 · 0-shot 选择题", format: "是/非 阅读理解", shot: "0", metric: "acc", n: 3270,
+      note: "给一段维基百科段落回答自然语言是非问题（super_glue 仓库加载），考察段落内隐性推理。" },
+    { key: "mmlu", name: "MMLU", group: "组2 · 5-shot 知识问答", format: "4 选 1 · 57 学科", shot: "5", metric: "acc", n: 14042,
+      note: "涵盖 STEM/人文/社科等 57 个学科的知识与推理选择题（cais/mmlu all），是知识广度的综合度量。" },
+    { key: "triviaqa", name: "TriviaQA", group: "组2 · 5-shot 知识问答", format: "开放式短答案", shot: "5", metric: "exact_match", n: 17944,
+      note: "百科知识竞赛问答（rc.nocontext 无上下文配置），答案为实体/短词组，精确匹配判分。" },
+    { key: "nq_open", name: "NQ-Open", group: "组2 · 5-shot 知识问答", format: "开放式短答案", shot: "5", metric: "exact_match", n: 3610,
+      note: "真实 Google 搜索查询 + 维基百科答案，开放式问答，考察闭卷事实记忆。" },
+    { key: "gsm8k", name: "GSM8K", group: "组3 · 数学", format: "CoT 数值答案", shot: "5", metric: "exact_match", n: 1319,
+      note: "小学数学应用题（解题需 2–8 步推理），5-shot 思维链模板，最终数值答案精确匹配；strict-match 与 flexible-extract 两种过滤。" },
+    { key: "minerva_math", name: "MATH (minerva_math)", group: "组3 · 数学", format: "4-shot 推导答案", shot: "4", metric: "exact_match", n: 5000,
+      note: "竞赛数学（EleutherAI/hendrycks_math 7 科目：代数/计数概率/几何/中间代数/数论/预代数/预微积分），Minerva 4-shot 模板，含 LaTeX 推导。" },
+  ];
+
   const state = {
     overview: null,
     activeTab: "experiments",
@@ -144,6 +172,7 @@
       renderExperiments();
       renderRunsSidebar();
       renderConfigsAndDatasets();
+      renderEvals();
       renderGpuAndPaths();
       syncLogSelector();
 
@@ -274,13 +303,15 @@
       let mixList = [];
       if (ds && ds.sources && ds.sources.length > 0) {
         mixList = ds.sources.map((s, idx) => ({
-          label: `${s.name} (${fmtTokens(s.tokens)})`,
+          label: s.name,
+          title: `${s.name} ${fmtTokens(s.tokens)} token`,
           pct: +(s.ratio * 100).toFixed(1),
           color: PALETTE[idx % PALETTE.length],
         }));
       } else if (Array.isArray(exp.data_mix) && exp.data_mix.length > 0) {
         mixList = exp.data_mix.map((m, idx) => ({
           label: m.label,
+          title: m.label,
           pct: Number(m.pct) || 0,
           color: m.color || PALETTE[idx % PALETTE.length],
         }));
@@ -288,23 +319,19 @@
 
       const mixHtml = mixList.length > 0 ? `
         <div class="mix-section">
-          <div class="progress-meta">
-            <span>数据配比 ${ds ? `<code class="mono">${escapeHtml(ds.name)}</code> · 实测 ${fmtTokens(ds.train_tokens)} train / ${fmtTokens(ds.val_tokens)} val` : (exp.dataset_pack ? `<code>${escapeHtml(exp.dataset_pack)}</code>` : "")}</span>
-            <span class="mono">${exp.target_tokens_b ? `目标 ${exp.target_tokens_b}B tokens` : ""}</span>
-          </div>
           <div class="mix-bar">
-            ${mixList.map((m) => `<div style="width:${m.pct}%;background:${m.color}" title="${escapeHtml(m.label)}: ${m.pct}%"></div>`).join("")}
+            ${mixList.map((m) => `<div style="width:${m.pct}%;background:${m.color}" title="${escapeHtml(m.title)}: ${m.pct}%"></div>`).join("")}
           </div>
           <div class="mix-legend">
-            ${mixList.map((m) => `<span class="mix-item"><span class="mix-swatch" style="background:${m.color}"></span>${escapeHtml(m.label)} <b class="mono">${m.pct}%</b></span>`).join("")}
+            ${mixList.map((m) => `<span class="mix-item" title="${escapeHtml(m.title)}"><span class="mix-swatch" style="background:${m.color}"></span>${escapeHtml(m.label)} <b class="mono">${m.pct}%</b></span>`).join("")}
           </div>
         </div>` : "";
 
       const progressHtml = totalSteps > 0 ? `
         <div class="progress-wrap">
           <div class="progress-meta">
-            <span>训练进度 ${run ? `<span class="muted">(${escapeHtml(run.name)})</span>` : ""}</span>
-            <span class="mono">${fmtNum(curStep)} / ${fmtNum(totalSteps)} steps (${pct.toFixed(1)}%)</span>
+            <span>训练进度</span>
+            <span class="mono">${fmtNum(curStep)} / ${fmtNum(totalSteps)} (${pct.toFixed(1)}%)</span>
           </div>
           <div class="progress-bar"><div class="progress-fill" style="width:${pct.toFixed(2)}%"></div></div>
         </div>` : "";
@@ -322,73 +349,68 @@
           </div>
         </div>` : "";
 
-      const paramSummary = cfg
-        ? `${cfg.nlayers}L × ${cfg.d_model}d × ${cfg.n_head}H · ${fmtParams(cfg.estimated_params)}`
+      const modelSummary = cfg
+        ? `${fmtParams(cfg.estimated_params)}${cfg.nlayers ? ` · ${cfg.nlayers}L` : ""}`
         : (exp.model_tag || "—");
 
-      const lrSummary = cfg?.train
-        ? `${Number(cfg.train.max_lr).toExponential(0)} → ${Number(cfg.train.min_lr || 0).toExponential(0)} · bs ${fmtTokens(cfg.train.batch_tokens)}`
-        : "—";
+      const detailMeta = [
+        `创建于 ${exp.created_at || "—"}`,
+        exp.config_file ? `配置 ${exp.config_file}` : "",
+        exp.dataset_pack ? `数据包 ${exp.dataset_pack}` : "",
+        exp.target_tokens_b ? `目标 ${exp.target_tokens_b}B token` : "",
+        ckpts.length > 0 ? `最新 ckpt ${ckpts[0].file} (${fmtBytes(ckpts[0].size_bytes)})` : "",
+        ds ? `实测 ${fmtTokens(ds.train_tokens)} train / ${fmtTokens(ds.val_tokens)} val` : "",
+      ].filter(Boolean).join(" · ");
 
       return `
         <article class="exp-card">
           <div class="exp-head">
-            <div>
-              <div class="exp-title-row">
-                <span class="badge ${st.cls}">${st.label}</span>
-                <h3 class="exp-title">${escapeHtml(exp.name)}</h3>
-                ${exp.model_tag ? `<span class="badge mono">${escapeHtml(exp.model_tag)}</span>` : ""}
-              </div>
-              <div class="muted" style="font-size:12px; margin-top:4px;">
-                创建于 ${escapeHtml(exp.created_at || "—")}
-                ${exp.config_file ? ` · 配置 <code>${escapeHtml(exp.config_file)}</code>` : ""}
-                ${ckpts.length > 0 ? ` · 最新 ckpt <code class="mono">${escapeHtml(ckpts[0].file)}</code> (${fmtBytes(ckpts[0].size_bytes)})` : ""}
-              </div>
-            </div>
-            <div class="exp-actions">
-              ${run ? `<button class="btn btn-sm btn-ghost" data-jump-run="${escapeHtml(run.id)}">查看曲线</button>` : ""}
-              ${exp.log_file ? `<button class="btn btn-sm btn-ghost" data-jump-log="${escapeHtml(exp.log_file)}">看日志</button>` : ""}
-              <button class="btn btn-sm btn-ghost" data-edit-exp="${escapeHtml(exp.id)}">编辑</button>
-              <button class="btn btn-sm btn-danger-ghost" data-del-exp="${escapeHtml(exp.id)}">删除</button>
+            <div class="exp-title-row">
+              <span class="badge ${st.cls}">${st.label}</span>
+              <h3 class="exp-title">${escapeHtml(exp.name)}</h3>
             </div>
           </div>
 
-          <div class="exp-metrics-strip">
+          <div class="exp-stats">
             <div>
-              <div class="mini-stat-label">模型结构</div>
-              <div class="mini-stat-val mono">${escapeHtml(paramSummary)}</div>
+              <div class="mini-stat-label">模型</div>
+              <div class="mini-stat-val mono">${escapeHtml(modelSummary)}</div>
             </div>
             <div>
-              <div class="mini-stat-label">学习率与 Batch</div>
-              <div class="mini-stat-val mono">${escapeHtml(lrSummary)}</div>
+              <div class="mini-stat-label">Train Loss</div>
+              <div class="mini-stat-val mono">${trainLoss !== undefined ? trainLoss.toFixed(3) : "—"}</div>
             </div>
             <div>
-              <div class="mini-stat-label">最新 Train Loss</div>
-              <div class="mini-stat-val mono">${trainLoss !== undefined ? trainLoss.toFixed(4) : "—"}</div>
+              <div class="mini-stat-label">Val Loss</div>
+              <div class="mini-stat-val mono">${valLoss !== undefined ? valLoss.toFixed(3) : "—"}</div>
             </div>
             <div>
-              <div class="mini-stat-label">最新 Val Loss</div>
-              <div class="mini-stat-val mono">${valLoss !== undefined ? valLoss.toFixed(4) : "—"}</div>
-            </div>
-            <div>
-              <div class="mini-stat-label">吞吐 / 当前 LR</div>
-              <div class="mini-stat-val mono">${tokPerSec ? fmtTokens(tokPerSec) + "/s" : (curLr !== undefined ? curLr.toExponential(2) : "—")}</div>
+              <div class="mini-stat-label">${tokPerSec ? "吞吐" : "LR"}</div>
+              <div class="mini-stat-val mono">${tokPerSec ? fmtTokens(tokPerSec) + "/s" : (curLr !== undefined ? curLr.toExponential(1) : "—")}</div>
             </div>
           </div>
 
           ${progressHtml}
           ${mixHtml}
 
-          <div class="exp-body-grid ${evalHtml ? "" : "single-col"}">
-            <div>
-              ${exp.notes ? `<p class="exp-notes">${escapeHtml(exp.notes)}</p>` : `<p class="exp-notes muted">暂无实验说明。</p>`}
-              ${exp.command ? `
-                <div class="cmd-box mono">
-                  <span class="cmd-text">${escapeHtml(exp.command)}</span>
-                  <button class="btn btn-ghost cmd-copy-btn" data-copy-text="${escapeHtml(exp.command)}">复制</button>
-                </div>` : ""}
-            </div>
+          <details class="exp-more">
+            <summary>详情 · 命令${evalEntries.length ? " · 评测分数" : ""}</summary>
+            <div class="muted mono" style="font-size:11.5px; margin-bottom:8px; word-break:break-all;">${escapeHtml(detailMeta)}</div>
+            ${exp.notes ? `<p class="exp-notes">${escapeHtml(exp.notes)}</p>` : ""}
+            ${exp.command ? `
+              <div class="cmd-box mono">
+                <span class="cmd-text">${escapeHtml(exp.command)}</span>
+                <button class="btn btn-ghost cmd-copy-btn" data-copy-text="${escapeHtml(exp.command)}">复制</button>
+              </div>` : ""}
             ${evalHtml}
+          </details>
+
+          <div class="exp-foot">
+            ${run ? `<button class="btn btn-sm btn-ghost" data-jump-run="${escapeHtml(run.id)}">查看曲线</button>` : ""}
+            ${exp.log_file ? `<button class="btn btn-sm btn-ghost" data-jump-log="${escapeHtml(exp.log_file)}">看日志</button>` : ""}
+            <span class="exp-foot-spacer"></span>
+            <button class="btn btn-sm btn-ghost" data-edit-exp="${escapeHtml(exp.id)}">编辑</button>
+            <button class="btn btn-sm btn-danger-ghost" data-del-exp="${escapeHtml(exp.id)}">删除</button>
           </div>
         </article>`;
     }).join("");
@@ -855,6 +877,175 @@
     }
   }
 
+  // ==================== 评测选项卡 ====================
+  function fmtPct(v) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    return (v * 100).toFixed(1) + "%";
+  }
+
+  function metricLabel(k) {
+    return k.replace(",none", "");
+  }
+
+  function pickPrimaryMetric(metrics) {
+    const pref = ["acc_norm", "exact_match,strict-match", "exact_match", "acc"];
+    for (const p of pref) {
+      if (p in metrics) return p;
+    }
+    return Object.keys(metrics)[0];
+  }
+
+  function prettyRunLabel(label) {
+    const m = label.match(/checkpoint[_-]?(\d+)/i);
+    if (m) return { text: `ckpt ${fmtNum(Number(m[1]))}`, step: Number(m[1]) };
+    if (label.startsWith("__") || label.length > 28) return { text: "latest", step: null };
+    return { text: label, step: null };
+  }
+
+  function buildEvalColumns(ev, modelNames) {
+    // 列 = 模型 × 运行（checkpoint 等）；同一模型按 step 升序排，无 step 的按时间排最后
+    const cols = [];
+    modelNames.forEach((m) => {
+      const runInfo = new Map();
+      const tasks = ev.models[m].tasks || {};
+      Object.values(tasks).forEach((tr) => {
+        Object.entries(tr.runs || {}).forEach(([run, rec]) => {
+          const cur = runInfo.get(run) || { mtime: 0, taskCount: 0 };
+          cur.mtime = Math.max(cur.mtime, rec.mtime || 0);
+          cur.taskCount += 1;
+          runInfo.set(run, cur);
+        });
+      });
+      Array.from(runInfo.entries()).forEach(([run, info]) => {
+        const p = prettyRunLabel(run);
+        cols.push({ model: m, run, text: p.text, step: p.step, mtime: info.mtime, taskCount: info.taskCount });
+      });
+    });
+    cols.sort(
+      (a, b) =>
+        a.model.localeCompare(b.model) ||
+        (a.step ?? Infinity) - (b.step ?? Infinity) ||
+        a.mtime - b.mtime
+    );
+    return cols;
+  }
+
+  function renderEvals() {
+    // 表 1：评测集说明（静态元数据）
+    $("eval-sets-tbody").innerHTML = EVAL_SETS.map((s) => `
+      <tr>
+        <td><b class="mono">${escapeHtml(s.key)}</b><div class="muted" style="font-size:12px;">${escapeHtml(s.name)}</div></td>
+        <td>${escapeHtml(s.group)}</td>
+        <td>${escapeHtml(s.format)}</td>
+        <td class="mono">${escapeHtml(s.shot)}</td>
+        <td class="mono">${escapeHtml(s.metric)}</td>
+        <td class="mono">${fmtNum(s.n)}</td>
+        <td class="muted" style="white-space:normal; min-width:240px; max-width:360px;">${escapeHtml(s.note)}</td>
+      </tr>`).join("");
+
+    // 表 2：模型成绩（自动扫描 lm-eval 结果目录）
+    const ev = state.overview?.eval_results || {};
+    const models = Object.keys(ev.models || {}).sort();
+
+    if (!ev.available) {
+      $("eval-results-hint").textContent =
+        `未找到评测结果目录（${ev.results_dir || "未配置"}）——lm-eval 跑完后会自动汇总到这里`;
+    } else {
+      $("eval-results-hint").textContent =
+        `结果目录: ${ev.results_dir} · ${models.length} 个模型 · 列 = 模型 × checkpoint 运行 · 加粗蓝色为该行最高分`;
+    }
+
+    if (models.length === 0) {
+      $("eval-scores-thead").innerHTML = "";
+      $("eval-scores-tbody").innerHTML = `
+        <tr><td class="muted" style="white-space:normal;">
+          暂无评测结果。启动 lm-eval 并指定输出目录（例如
+          <code>python -m lm_eval ... --output_path /workspace/chenyu/code/handmake/results/&lt;模型名&gt;/&lt;checkpoint_N&gt;</code>）后，
+          新建对应子目录存放 <code>results_*.json</code>，刷新即可自动展示。
+        </td></tr>`;
+      return;
+    }
+
+    // 行 = 元数据评测集 + 结果中额外发现的任务（如 minerva_math 子科目）
+    const discovered = new Set();
+    models.forEach((m) => Object.keys(ev.models[m].tasks || {}).forEach((t) => discovered.add(t)));
+    const extra = Array.from(discovered)
+      .filter((t) => !EVAL_SETS.some((s) => s.key === t))
+      .sort();
+    const rows = [
+      ...EVAL_SETS.map((s) => ({ key: s.key, meta: s })),
+      ...extra.map((k) => ({
+        key: k,
+        meta: {
+          name: k.startsWith("minerva_math_") ? `MATH 子科目 · ${k.replace("minerva_math_", "")}` : "",
+          group: k.startsWith("minerva_math_") ? "组3 · 数学" : "其他任务",
+          metric: "—", shot: "—",
+        },
+      })),
+    ];
+
+    // 列 = 模型 × checkpoint 运行
+    const cols = buildEvalColumns(ev, models);
+    const cellOf = (col, key) => {
+      const tr = ev.models[col.model].tasks?.[key];
+      const rec = tr?.runs?.[col.run];
+      if (!rec) return null;
+      const p = pickPrimaryMetric(rec.metrics);
+      return { rec, p, v: rec.metrics[p] };
+    };
+
+    $("eval-scores-thead").innerHTML = `
+      <tr>
+        <th>评测集</th>
+        ${cols.map((c) => `
+          <th>
+            ${escapeHtml(c.model)}${cols.some((x) => x.model === c.model && x !== c) || c.text !== "latest" ? `<span class="muted" style="font-weight:400;"> · ${escapeHtml(c.text)}</span>` : ""}
+            <div class="muted" style="font-size:11px; font-weight:400;">${fmtTime(c.mtime)} · ${c.taskCount} 项</div>
+          </th>`).join("")}
+      </tr>`;
+
+    $("eval-scores-tbody").innerHTML = rows.map(({ key, meta }) => {
+      const cells = cols.map((c) => {
+        const hit = cellOf(c, key);
+        if (!hit) return `<td class="muted">—</td>`;
+        const others = Object.entries(hit.rec.metrics)
+          .filter(([k]) => k !== hit.p)
+          .slice(0, 3)
+          .map(([k, v]) => `${escapeHtml(metricLabel(k))} ${fmtPct(v)}`)
+          .join(" · ");
+        return { v: hit.v, html: `
+          <td class="mono">
+            <div class="score-main">${fmtPct(hit.v)}</div>
+            <div class="muted score-sub">${escapeHtml(metricLabel(hit.p))}${others ? `<br/>${others}` : ""}</div>
+          </td>` };
+      });
+      let bestIdx = -1;
+      {
+        let best = -Infinity;
+        cells.forEach((c, i) => {
+          if (c && typeof c === "object" && c.v > best) {
+            best = c.v;
+            bestIdx = i;
+          }
+        });
+        // 只有一列时不需要高亮
+        if (cols.length < 2) bestIdx = -1;
+      }
+      const rendered = cells.map((c, i) =>
+        typeof c === "object" ? c.html.replace("score-main", i === bestIdx ? "score-main score-best" : "score-main") : c
+      ).join("");
+      return `
+        <tr>
+          <td>
+            <b class="mono">${escapeHtml(key)}</b>
+            ${meta.name ? `<div class="muted" style="font-size:12px;">${escapeHtml(meta.name)}</div>` : ""}
+            <div class="muted" style="font-size:11px;">${escapeHtml(meta.group)}</div>
+          </td>
+          ${rendered}
+        </tr>`;
+    }).join("");
+  }
+
   // ==================== Tab 4: GPU、日志与路径 ====================
   function renderGpuAndPaths() {
     const { gpu, server } = state.overview;
@@ -892,6 +1083,7 @@
       data_dir: "数据包根目录 (data_dir)",
       ckpt_dir: "Checkpoint & TB 目录 (ckpt_dir)",
       logs_dir: "日志目录 (logs_dir)",
+      results_dir: "lm-eval 评测结果目录 (results_dir)",
       experiments_file: "实验记录文件 (experiments_file)",
     };
     $("paths-grid").innerHTML = Object.entries(server.paths || {}).map(([k, v]) => `

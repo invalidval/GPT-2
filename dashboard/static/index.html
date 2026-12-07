@@ -63,6 +63,7 @@
       <button class="tab active" data-tab="experiments" role="tab">实验记录与进度</button>
       <button class="tab" data-tab="metrics" role="tab">实时 Loss 与曲线</button>
       <button class="tab" data-tab="configs" role="tab">模型参数与数据包</button>
+      <button class="tab" data-tab="evals" role="tab">评测基准与成绩</button>
       <button class="tab" data-tab="logs" role="tab">实时日志与硬件</button>
       <a id="tb-external-link" class="tab-link hidden" target="_blank" rel="noopener">TensorBoard ↗</a>
     </nav>
@@ -173,6 +174,48 @@
           </div>
         </div>
         <div id="datasets-grid" class="dataset-grid"></div>
+      </div>
+    </section>
+
+    <section id="panel-evals" class="panel">
+      <div class="card section-card">
+        <div class="card-head">
+          <div>
+            <h3>评测集说明（12 项 · 三组协议）</h3>
+            <p class="muted">任务名与 lm-eval 0.4.3 注册名一一对应；完整协议见 <code>docs/eval_plan.md</code></p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>评测集</th>
+                <th>分组</th>
+                <th>形式与输出</th>
+                <th>Shot</th>
+                <th>主要指标</th>
+                <th>题数</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody id="eval-sets-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card section-card">
+        <div class="card-head">
+          <div>
+            <h3>模型评测成绩</h3>
+            <p class="muted" id="eval-results-hint">自动扫描 lm-eval 结果目录，无需手动录入</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table eval-scores-table">
+            <thead id="eval-scores-thead"></thead>
+            <tbody id="eval-scores-tbody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 

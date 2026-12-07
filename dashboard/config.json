@@ -9,6 +9,7 @@
     "data_dir": "../../data",
     "ckpt_dir": "../../ckpts",
     "logs_dir": "..",
+    "results_dir": "../results",
     "experiments_file": "./experiments.json"
   },
   "tensorboard_url": ""

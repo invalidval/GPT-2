@@ -1,7 +1,9 @@
 """补充预取:mmlu 的 57 个科目 config + hendrycks_math 的 7 个科目 config。
 
-这两个任务的 yaml 把 dataset_path 放在 include 模板里,prefetch_datasets.py 的
-简单收集器扫不到,所以单独列出。用法同 prefetch_datasets.py(走代理 + 镜像)。
+mmlu 的 dataset_path 在 _default_template_yaml 里(注意:该文件名没有 .yaml 后缀,
+按 *.yaml 扫描会漏掉它,导致读不到真实仓库)——0.4.3 用的是 hails/mmlu_no_train,
+即 cais/mmlu 去掉 auxiliary_train 大 split 的副本。仓库从模板里读,不硬编码。
+用法同 prefetch_datasets.py(走代理 + 镜像)。
 """
 import glob
 import sys
@@ -19,12 +21,15 @@ HENDRYCKS_SUBJECTS = [
 
 
 def main():
+    template = yaml.safe_load(open(f"{TASKS_ROOT}/mmlu/default/_default_template_yaml"))
+    mmlu_repo = template["dataset_path"]
+    print(f"mmlu 仓库(从模板读): {mmlu_repo}", flush=True)
     mmlu_names = set()
     for f in glob.glob(f"{TASKS_ROOT}/mmlu/default/mmlu_*.yaml"):
         y = yaml.safe_load(open(f))
         if isinstance(y, dict) and y.get("dataset_name"):
             mmlu_names.add(y["dataset_name"])
-    jobs = [("cais/mmlu", n) for n in sorted(mmlu_names)]
+    jobs = [(mmlu_repo, n) for n in sorted(mmlu_names)]
     jobs += [("EleutherAI/hendrycks_math", s) for s in HENDRYCKS_SUBJECTS]
     print(f"共 {len(jobs)} 个补充组合", flush=True)
     failed = []
