@@ -1,7 +1,7 @@
 (() => {
   const PALETTE = [
-    "#2563eb", "#059669", "#d97706", "#dc2626",
-    "#7c3aed", "#0891b2", "#db2777", "#65a30d",
+    "#147b6d", "#526eaa", "#af6a35", "#b05468",
+    "#8164a4", "#34819b", "#9d5d84", "#677e43",
   ];
 
   const STATUS_META = {
@@ -42,7 +42,7 @@
 
   const state = {
     overview: null,
-    activeTab: "experiments",
+    activeTab: "home",
     statusFilter: "all",
     selectedRuns: new Set(),
     runSeriesCache: new Map(), // runId -> { series, ... }
@@ -168,11 +168,16 @@
       }
 
       renderTopbar();
+      renderSyncStatus("ready", data.server.timestamp);
+      $("btn-new-exp").disabled = false;
+      const models = Object.keys(data.eval_results?.models || {}).sort();
+      const evalColumns = buildEvalColumns(data.eval_results, models);
       renderKPIs();
+      renderLandingActivity(evalColumns);
       renderExperiments();
       renderRunsSidebar();
       renderConfigsAndDatasets();
-      renderEvals();
+      renderEvals(models, evalColumns);
       renderGpuAndPaths();
       syncLogSelector();
 
@@ -183,7 +188,19 @@
       }
       if (!silent) showToast("数据已刷新");
     } catch (err) {
+      renderSyncStatus("error");
       if (!silent) showToast("刷新失败：" + err.message);
+    }
+  }
+
+  function renderSyncStatus(status, timestamp) {
+    $("sync-status").dataset.state = status;
+    const label = status === "ready" ? "数据已同步" : "刷新失败";
+    if ($("sync-label").textContent !== label) $("sync-label").textContent = label;
+    if (timestamp) {
+      const time = $("sync-time");
+      time.dateTime = new Date(timestamp * 1000).toISOString();
+      time.textContent = fmtTime(timestamp);
     }
   }
 
@@ -193,7 +210,8 @@
     $("app-subtitle").textContent = srv.subtitle || "预训练实验看板";
     document.title = `${srv.title || "GPT-2 Pretrain Lab"} · 实验看板`;
 
-    const lanUrl = srv.lan_ips && srv.lan_ips.length > 0
+    const localHost = ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname);
+    const lanUrl = !localHost && srv.lan_ips?.length
       ? `http://${srv.lan_ips[0]}:${srv.port}`
       : window.location.origin;
     $("lan-url").textContent = lanUrl;
@@ -224,6 +242,7 @@
     } else {
       $("kpi-runs-sub").textContent = "等待训练写入 tfevents 或 log";
     }
+    $("kpi-runs-sub").title = $("kpi-runs-sub").textContent;
 
     const totalTok = datasets.reduce((acc, d) => acc + (d.train_tokens || 0), 0);
     $("kpi-datasets").textContent = String(datasets.length);
@@ -240,6 +259,34 @@
       $("kpi-gpu").textContent = "无 GPU";
       $("kpi-gpu-sub").textContent = "本地模式或未检测到 nvidia-smi";
     }
+  }
+
+  function renderLandingActivity(evalColumns) {
+    const active = state.overview.experiments.filter((exp) => exp.status === "running").slice(0, 4);
+    $("landing-experiments").innerHTML = active.length > 0 ? active.map((exp) => {
+      const run = findMatchingRun(exp);
+      const loss = run?.latest?.["train/loss"]?.value;
+      const activity = run?.point_count > 0
+        ? `Step ${fmtNum(run.max_step)}${Number.isFinite(loss) ? ` · Loss ${loss.toFixed(3)}` : ""}`
+        : "暂无训练曲线";
+      return `
+        <li class="landing-entry">
+          <span class="landing-entry-body">
+            <strong>${escapeHtml(exp.name)}</strong>
+            <span class="muted">${escapeHtml([exp.model_tag, activity].filter(Boolean).join(" · "))}</span>
+          </span>
+        </li>`;
+    }).join("") : `<li class="landing-empty muted">暂无进行中的实验。</li>`;
+
+    const recent = [...evalColumns].sort((a, b) => b.mtime - a.mtime || (b.step ?? 0) - (a.step ?? 0)).slice(0, 3);
+    $("landing-evals").innerHTML = recent.length > 0 ? recent.map((col) => `
+      <li class="landing-entry">
+        <span class="landing-entry-body">
+          <strong class="mono">${escapeHtml(col.model)}</strong>
+          <span class="muted">${col.text === "latest" ? "最新结果" : escapeHtml(col.text)} · ${fmtNum(col.taskCount)} 项</span>
+        </span>
+        <span class="landing-time mono muted">${fmtTime(col.mtime)}</span>
+      </li>`).join("") : `<li class="landing-empty muted">暂无评测结果。</li>`;
   }
 
   // ==================== Tab 1: 实验卡片 ====================
@@ -263,6 +310,7 @@
   }
 
   function renderExperiments() {
+    if (!state.overview) return;
     const { experiments, configs, datasets, checkpoints, server } = state.overview;
     $("exp-file-hint").textContent = `持久化文件: ${server.paths.experiments_file}`;
 
@@ -274,16 +322,21 @@
       : experiments.filter((e) => e.status === state.statusFilter);
 
     const container = $("experiments-list");
+    $("experiments-count").textContent = `${filtered.length} 条记录`;
+    const expanded = new Set(Array.from(container.querySelectorAll("details[open]"), (el) => el.dataset.expDetail));
     if (filtered.length === 0) {
       container.innerHTML = `
-        <div class="card section-card" style="text-align:center; padding:36px;">
+        <div class="card empty-block">
           <p class="empty-title">当前筛选下暂无实验记录</p>
-          <p class="empty-desc" style="margin:0 auto;">点击右上角「+ 记录实验」添加，所有记录会自动保存在云存储卷的 <code>experiments.json</code> 中。</p>
+          <p class="empty-desc">可切换筛选条件，或点击「记录实验」添加。</p>
         </div>`;
       return;
     }
 
-    container.innerHTML = filtered.map((exp) => {
+    const running = filtered.filter((exp) => exp.status === "running");
+    const groupByStatus = state.statusFilter === "all" && running.length > 0;
+    const titleTag = groupByStatus ? "h4" : "h3";
+    const renderCard = (exp) => {
       const st = STATUS_META[exp.status] || { label: exp.status || "未知", cls: "" };
       const cfg = cfgMap[exp.config_file];
       const ds = dsMap[exp.dataset_pack];
@@ -336,19 +389,6 @@
           <div class="progress-bar"><div class="progress-fill" style="width:${pct.toFixed(2)}%"></div></div>
         </div>` : "";
 
-      const evalEntries = Object.entries(exp.evals || {}).filter(([k]) => k);
-      const evalHtml = evalEntries.length > 0 ? `
-        <div>
-          <div class="mini-stat-label" style="margin-bottom:6px;">评测基准分数</div>
-          <div class="eval-grid">
-            ${evalEntries.map(([k, v]) => `
-              <div class="eval-cell">
-                <div class="eval-cell-name">${escapeHtml(k)}</div>
-                <div class="eval-cell-val mono">${v ? escapeHtml(v) : "—"}</div>
-              </div>`).join("")}
-          </div>
-        </div>` : "";
-
       const modelSummary = cfg
         ? `${fmtParams(cfg.estimated_params)}${cfg.nlayers ? ` · ${cfg.nlayers}L` : ""}`
         : (exp.model_tag || "—");
@@ -363,46 +403,48 @@
       ].filter(Boolean).join(" · ");
 
       return `
-        <article class="exp-card">
-          <div class="exp-head">
-            <div class="exp-title-row">
-              <span class="badge ${st.cls}">${st.label}</span>
-              <h3 class="exp-title">${escapeHtml(exp.name)}</h3>
+        <article class="exp-card ${st.cls}">
+          <div class="exp-card-content">
+            <div class="exp-head">
+              <div class="exp-meta">
+                <span class="badge ${st.cls}">${escapeHtml(st.label)}</span>
+                <span class="exp-date mono" title="创建日期">${escapeHtml(exp.created_at || "")}</span>
+              </div>
+              <${titleTag} class="exp-title">${escapeHtml(exp.name)}</${titleTag}>
             </div>
+
+            <div class="exp-stats">
+              <div>
+                <div class="mini-stat-label">模型</div>
+                <div class="mini-stat-val mono">${escapeHtml(modelSummary)}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">Train Loss</div>
+                <div class="mini-stat-val mono">${trainLoss !== undefined ? trainLoss.toFixed(3) : "—"}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">Val Loss</div>
+                <div class="mini-stat-val mono">${valLoss !== undefined ? valLoss.toFixed(3) : "—"}</div>
+              </div>
+              <div>
+                <div class="mini-stat-label">${tokPerSec ? "吞吐" : "LR"}</div>
+                <div class="mini-stat-val mono">${tokPerSec ? fmtTokens(tokPerSec) + "/s" : (curLr !== undefined ? curLr.toExponential(1) : "—")}</div>
+              </div>
+            </div>
+
+            ${progressHtml}
+            ${mixHtml}
           </div>
 
-          <div class="exp-stats">
-            <div>
-              <div class="mini-stat-label">模型</div>
-              <div class="mini-stat-val mono">${escapeHtml(modelSummary)}</div>
-            </div>
-            <div>
-              <div class="mini-stat-label">Train Loss</div>
-              <div class="mini-stat-val mono">${trainLoss !== undefined ? trainLoss.toFixed(3) : "—"}</div>
-            </div>
-            <div>
-              <div class="mini-stat-label">Val Loss</div>
-              <div class="mini-stat-val mono">${valLoss !== undefined ? valLoss.toFixed(3) : "—"}</div>
-            </div>
-            <div>
-              <div class="mini-stat-label">${tokPerSec ? "吞吐" : "LR"}</div>
-              <div class="mini-stat-val mono">${tokPerSec ? fmtTokens(tokPerSec) + "/s" : (curLr !== undefined ? curLr.toExponential(1) : "—")}</div>
-            </div>
-          </div>
-
-          ${progressHtml}
-          ${mixHtml}
-
-          <details class="exp-more">
-            <summary>详情 · 命令${evalEntries.length ? " · 评测分数" : ""}</summary>
-            <div class="muted mono" style="font-size:11.5px; margin-bottom:8px; word-break:break-all;">${escapeHtml(detailMeta)}</div>
+          <details class="exp-more" data-exp-detail="${escapeHtml(exp.id)}"${expanded.has(String(exp.id)) ? " open" : ""}>
+            <summary>实验详情</summary>
+            <div class="exp-detail-meta muted mono">${escapeHtml(detailMeta)}</div>
             ${exp.notes ? `<p class="exp-notes">${escapeHtml(exp.notes)}</p>` : ""}
             ${exp.command ? `
               <div class="cmd-box mono">
                 <span class="cmd-text">${escapeHtml(exp.command)}</span>
                 <button class="btn btn-ghost cmd-copy-btn" data-copy-text="${escapeHtml(exp.command)}">复制</button>
               </div>` : ""}
-            ${evalHtml}
           </details>
 
           <div class="exp-foot">
@@ -413,7 +455,26 @@
             <button class="btn btn-sm btn-danger-ghost" data-del-exp="${escapeHtml(exp.id)}">删除</button>
           </div>
         </article>`;
-    }).join("");
+    };
+
+    if (!groupByStatus) {
+      const gridClass = state.statusFilter === "running" ? "exp-grid exp-grid-running" : "exp-grid";
+      container.innerHTML = `<div class="${gridClass}">${filtered.map(renderCard).join("")}</div>`;
+      return;
+    }
+
+    const groups = [
+      { key: "running", label: "进行中", items: running },
+      { key: "other", label: "其他实验", items: filtered.filter((exp) => exp.status !== "running") },
+    ];
+    container.innerHTML = groups.filter(({ items }) => items.length > 0).map(({ key, label, items }) => `
+      <section class="experiment-group" aria-labelledby="exp-group-${key}">
+        <div class="experiment-group-head">
+          <h3 id="exp-group-${key}">${label}</h3>
+          <span class="muted mono">${items.length} 条</span>
+        </div>
+        <div class="exp-grid${key === "running" ? " exp-grid-running" : ""}">${items.map(renderCard).join("")}</div>
+      </section>`).join("");
   }
 
   // ==================== Tab 2: 实时曲线与 Canvas 绘图 ====================
@@ -475,13 +536,13 @@
   }
 
   function renderRunsSidebar() {
-    const runs = state.overview.runs || [];
+    const runs = state.overview?.runs || [];
     const q = ($("run-search").value || "").trim().toLowerCase();
     const filtered = q ? runs.filter((r) => r.name.toLowerCase().includes(q)) : runs;
     $("runs-count").textContent = String(runs.length);
 
     if (filtered.length === 0) {
-      $("runs-list").innerHTML = `<div class="muted" style="font-size:12px; padding:12px 4px;">未扫描到 tfevents 或训练日志。</div>`;
+      $("runs-list").innerHTML = `<p class="inline-empty muted">${q ? "没有匹配的数据源。" : "未扫描到 tfevents 或训练日志。"}</p>`;
       return;
     }
 
@@ -497,16 +558,16 @@
         const loss = r.latest?.["train/loss"]?.value;
         const typeLabel = r.source_type === "tensorboard" ? "TB" : "LOG";
         return `
-          <div class="run-item ${checked ? "selected" : ""}" data-toggle-run="${escapeHtml(r.id)}">
+          <button class="run-item ${checked ? "selected" : ""}" aria-pressed="${checked}" data-toggle-run="${escapeHtml(r.id)}">
             <span class="run-color" style="background:${color}"></span>
-            <div class="run-info">
-              <div class="run-name">${escapeHtml(r.name)}</div>
-              <div class="run-meta mono">
+            <span class="run-info">
+              <span class="run-name">${escapeHtml(r.name)}</span>
+              <span class="run-meta mono">
                 [${typeLabel}] ${r.point_count > 0 ? `step ${fmtNum(r.max_step)} · ${r.point_count} pts` : "暂无标量"}
                 ${loss !== undefined ? `<br/>loss ${loss.toFixed(4)} · ${fmtTime(r.updated_at)}` : `<br/>${fmtTime(r.updated_at)}`}
-              </div>
-            </div>
-          </div>`;
+              </span>
+            </span>
+          </button>`;
       }).join("");
 
       return `
@@ -595,6 +656,15 @@
     return out;
   }
 
+  function showChartEmpty(title, description) {
+    $("chart-empty-title").textContent = title;
+    $("chart-empty-desc").textContent = description;
+    $("chart-empty").classList.remove("hidden");
+    $("chart-tooltip").classList.add("hidden");
+    $("btn-export-png").disabled = true;
+    state.plotBox = null;
+  }
+
   function drawChart() {
     const canvas = $("metrics-canvas");
     const wrap = $("canvas-wrap");
@@ -612,21 +682,16 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const styles = getComputedStyle(document.documentElement);
-    const bgColor = styles.getPropertyValue("--surface-subtle").trim() || "#f9fafb";
-    const gridColor = styles.getPropertyValue("--border").trim() || "#e5e7eb";
-    const textColor = styles.getPropertyValue("--text-muted").trim() || "#6b7280";
-
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, width, height);
+    const bgColor = styles.getPropertyValue("--chart-bg").trim();
+    const gridColor = styles.getPropertyValue("--chart-grid").trim();
+    const textColor = styles.getPropertyValue("--text-muted").trim();
 
     if (seriesList.length === 0) {
-      emptyEl.classList.remove("hidden");
-      state.plotBox = null;
+      showChartEmpty("暂无可绘制的标量曲线", "启动训练或勾选已有数据源后，曲线将在这里显示。");
       return;
     }
-    emptyEl.classList.add("hidden");
 
-    const pad = { top: 20, right: 24, bottom: 38, left: 66 };
+    const pad = { top: 25, right: 30, bottom: 37, left: 67 };
     const pw = width - pad.left - pad.right;
     const ph = height - pad.top - pad.bottom;
 
@@ -651,9 +716,17 @@
     }
 
     if (!Number.isFinite(xMin) || !Number.isFinite(yMin)) {
-      state.zoomX = null;
-      return drawChart();
+      if (state.zoomX) {
+        state.zoomX = null;
+        return drawChart();
+      }
+      showChartEmpty("当前坐标轴下没有可绘制的数据", "对数坐标轴只显示正数，可关闭「对数 Y 轴」查看原始尺度。");
+      return;
     }
+    emptyEl.classList.add("hidden");
+    $("btn-export-png").disabled = false;
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, width, height);
     if (xMin === xMax) { xMin -= 1; xMax += 1; }
     if (yMin === yMax) { yMin -= 0.5; yMax += 0.5; }
     const yPad = (yMax - yMin) * 0.08;
@@ -688,7 +761,7 @@
       ctx.fillText(fmtMetric(rawVal, state.activeTag), pad.left - 8, py);
     }
 
-    const xTicks = 6;
+    const xTicks = Math.max(2, Math.min(6, Math.floor(pw / 82)));
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (let i = 0; i <= xTicks; i++) {
@@ -706,6 +779,8 @@
     ctx.beginPath();
     ctx.rect(pad.left, pad.top, pw, ph);
     ctx.clip();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
 
     for (const s of seriesList) {
       // 原值浅色折线
@@ -741,15 +816,21 @@
         else ctx.lineTo(px, py);
       }
       ctx.stroke();
+      if (s.points.length === 1 && started) {
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(xToPx(s.points[0].step), yToPx(s.smoothed[0]), 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // 拖拽缩放高亮框
     if (state.dragStartX !== null && state.dragCurrentX !== null) {
       const x1 = Math.min(state.dragStartX, state.dragCurrentX);
       const x2 = Math.max(state.dragStartX, state.dragCurrentX);
-      ctx.fillStyle = "rgba(37, 99, 235, 0.14)";
+      ctx.fillStyle = styles.getPropertyValue("--chart-selection").trim();
       ctx.fillRect(x1, pad.top, x2 - x1, ph);
-      ctx.strokeStyle = "rgba(37, 99, 235, 0.6)";
+      ctx.strokeStyle = styles.getPropertyValue("--accent").trim();
       ctx.strokeRect(x1, pad.top, x2 - x1, ph);
     }
 
@@ -851,7 +932,7 @@
 
     const dsGrid = $("datasets-grid");
     if (datasets.length === 0) {
-      dsGrid.innerHTML = `<div class="muted">未扫描到数据包 <code>meta.json</code>（在云端运行时会自动显示 <code>bin-8b</code>、<code>bin-34b</code>、<code>bin-34b-math</code> 等）。</div>`;
+      dsGrid.innerHTML = `<p class="inline-empty muted">当前目录未扫描到数据包 <code>meta.json</code>。</p>`;
     } else {
       dsGrid.innerHTML = datasets.map((d) => `
         <div class="dataset-card">
@@ -930,7 +1011,7 @@
     return cols;
   }
 
-  function renderEvals() {
+  function renderEvals(models, cols) {
     // 表 1：评测集说明（静态元数据）
     $("eval-sets-tbody").innerHTML = EVAL_SETS.map((s) => `
       <tr>
@@ -945,14 +1026,13 @@
 
     // 表 2：模型成绩（自动扫描 lm-eval 结果目录）
     const ev = state.overview?.eval_results || {};
-    const models = Object.keys(ev.models || {}).sort();
 
     if (!ev.available) {
       $("eval-results-hint").textContent =
         `未找到评测结果目录（${ev.results_dir || "未配置"}）——lm-eval 跑完后会自动汇总到这里`;
     } else {
       $("eval-results-hint").textContent =
-        `结果目录: ${ev.results_dir} · ${models.length} 个模型 · 列 = 模型 × checkpoint 运行 · 加粗蓝色为该行最高分`;
+        `结果目录: ${ev.results_dir} · ${models.length} 个模型 · 每列对应一次 checkpoint 评测 · 高亮显示该行最高分`;
     }
 
     if (models.length === 0) {
@@ -985,7 +1065,6 @@
     ];
 
     // 列 = 模型 × checkpoint 运行
-    const cols = buildEvalColumns(ev, models);
     const cellOf = (col, key) => {
       const tr = ev.models[col.model].tasks?.[key];
       const rec = tr?.runs?.[col.run];
@@ -1055,7 +1134,7 @@
       : `当前主机（${server.hostname}）未检测到 nvidia-smi`;
 
     if (!gpu.available || gpu.gpus.length === 0) {
-      gpuGrid.innerHTML = `<div class="muted">当前环境无 NVIDIA GPU；部署到 GPU 服务器云卷后会自动显示每张卡的显存、利用率与温度。</div>`;
+      gpuGrid.innerHTML = `<p class="inline-empty muted">暂无 GPU 采样数据。</p>`;
     } else {
       gpuGrid.innerHTML = gpu.gpus.map((g) => {
         const memGb = (g.mem_used_mb / 1024).toFixed(1);
@@ -1228,8 +1307,14 @@
   // ==================== 事件绑定 ====================
   function switchTab(tab) {
     state.activeTab = tab;
-    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll(".tab").forEach((button) => {
+      const selected = button.dataset.tab === tab;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-selected", selected);
+      button.tabIndex = selected ? 0 : -1;
+    });
     document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${tab}`));
+    window.scrollTo(0, 0);
     if (tab === "metrics") {
       refreshSelectedRunSeries();
     } else if (tab === "logs") {
@@ -1238,15 +1323,40 @@
   }
 
   function bindEvents() {
-    document.querySelectorAll(".tab").forEach((btn) => {
+    const tabs = Array.from(document.querySelectorAll(".tab"));
+    tabs.forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      btn.addEventListener("keydown", (event) => {
+        const index = tabs.indexOf(btn);
+        const nextIndex = {
+          ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          ArrowRight: (index + 1) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        }[event.key];
+        if (nextIndex === undefined) return;
+        event.preventDefault();
+        tabs[nextIndex].focus();
+        switchTab(tabs[nextIndex].dataset.tab);
+      });
+    });
+
+    document.querySelectorAll("[data-jump-tab]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const tab = button.dataset.jumpTab;
+        switchTab(tab);
+        $(`tab-${tab}`).focus();
+      });
     });
 
     $("status-filters").addEventListener("click", (e) => {
       const btn = e.target.closest(".chip");
       if (!btn) return;
       state.statusFilter = btn.dataset.status;
-      document.querySelectorAll("#status-filters .chip").forEach((c) => c.classList.toggle("active", c === btn));
+      document.querySelectorAll("#status-filters .chip").forEach((c) => {
+        c.classList.toggle("active", c === btn);
+        c.setAttribute("aria-pressed", c === btn);
+      });
       renderExperiments();
     });
 
@@ -1364,10 +1474,22 @@
     });
 
     $("btn-export-png").addEventListener("click", () => {
-      const link = document.createElement("a");
-      link.download = `${state.activeTag.replace(/\W+/g, "_")}.png`;
-      link.href = $("metrics-canvas").toDataURL("image/png");
-      link.click();
+      const filename = `${state.activeTag.replace(/\W+/g, "_")}.png`;
+      $("metrics-canvas").toBlob((png) => {
+        if (!png) {
+          showToast("无法生成 PNG 图像");
+          return;
+        }
+        const link = document.createElement("a");
+        const url = URL.createObjectURL(png);
+        link.download = filename;
+        link.href = url;
+        link.hidden = true;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      }, "image/png");
     });
 
     // Canvas 悬浮与拖拽缩放
@@ -1422,7 +1544,7 @@
       const tipW = tip.offsetWidth || 210;
       const left = mx + 14 + tipW > rect.width ? mx - tipW - 14 : mx + 14;
       const top = Math.max(10, Math.min(rect.height - tip.offsetHeight - 10, my - 12));
-      tip.style.left = left + "px";
+      tip.style.left = Math.max(8, left) + "px";
       tip.style.top = top + "px";
     });
 
@@ -1474,6 +1596,9 @@
     $("exp-modal").addEventListener("click", (e) => {
       if (e.target === $("exp-modal")) closeExpModal();
     });
+    $("exp-modal").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeExpModal();
+    });
     $("exp-form").addEventListener("submit", saveExpForm);
 
     $("lan-pill").addEventListener("click", () => {
@@ -1485,7 +1610,7 @@
     // 主题切换
     const applyTheme = (theme) => {
       document.documentElement.dataset.theme = theme;
-      $("btn-theme").textContent = theme === "dark" ? "亮色" : "暗色";
+      $("theme-label").textContent = theme === "dark" ? "亮色" : "暗色";
       localStorage.setItem("pretrain-lab-theme", theme);
       if (state.activeTab === "metrics") drawChart();
     };
