@@ -9,94 +9,140 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">G2</div>
-        <div class="brand-text">
-          <h1 id="app-title">GPT-2 Pretrain Lab</h1>
-          <p id="app-subtitle">预训练实验看板 · 局域网实时展示</p>
+      <button type="button" class="brand" data-jump-tab="home" aria-label="训练看板首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="brand-name">训练看板</span>
+      </button>
+
+      <nav class="topbar-nav" aria-label="看板导航">
+        <div class="tabs" role="tablist" aria-label="监控视图">
+          <button id="tab-home" class="tab active" data-tab="home" role="tab" aria-selected="true" aria-controls="panel-home">首页</button>
+          <button id="tab-experiments" class="tab" data-tab="experiments" role="tab" aria-selected="false" aria-controls="panel-experiments" tabindex="-1">实验记录</button>
+          <button id="tab-metrics" class="tab" data-tab="metrics" role="tab" aria-selected="false" aria-controls="panel-metrics" tabindex="-1">实时曲线</button>
+          <button id="tab-configs" class="tab" data-tab="configs" role="tab" aria-selected="false" aria-controls="panel-configs" tabindex="-1">模型与数据</button>
+          <button id="tab-evals" class="tab" data-tab="evals" role="tab" aria-selected="false" aria-controls="panel-evals" tabindex="-1">评测成绩</button>
+          <button id="tab-logs" class="tab" data-tab="logs" role="tab" aria-selected="false" aria-controls="panel-logs" tabindex="-1">日志与硬件</button>
         </div>
-      </div>
+        <a id="tb-external-link" class="tab-link hidden" target="_blank" rel="noopener">TensorBoard ↗</a>
+      </nav>
 
       <div class="topbar-actions">
-        <button id="lan-pill" class="pill pill-mono" title="点击复制局域网访问地址">
-          <span class="dot dot-live"></span>
-          <span id="lan-url">连接中...</span>
-        </button>
-
         <label class="refresh-toggle" title="自动刷新开关">
-          <input type="checkbox" id="auto-refresh" checked />
-          <span>自动刷新 <b id="refresh-countdown" class="mono">10s</b></span>
+          <input type="checkbox" id="auto-refresh" aria-label="自动刷新" checked />
+          <span class="switch-track" aria-hidden="true"></span>
+          <span class="utility-label">自动刷新</span>
+          <span id="refresh-countdown" class="mono" aria-hidden="true">10s</span>
         </label>
 
-        <button id="btn-refresh" class="btn btn-ghost" title="立即刷新数据">刷新</button>
-        <button id="btn-theme" class="btn btn-ghost" title="切换明暗主题">暗色</button>
-        <button id="btn-new-exp" class="btn btn-primary">+ 记录实验</button>
+        <button id="btn-refresh" class="btn btn-ghost" aria-label="刷新" title="立即刷新数据"><span class="action-symbol" aria-hidden="true">↻</span><span class="utility-label">刷新</span></button>
+        <button id="btn-theme" class="btn btn-ghost" aria-label="切换明暗主题" title="切换明暗主题"><span class="theme-symbol" aria-hidden="true"></span><span id="theme-label" class="utility-label">暗色</span></button>
+        <button id="btn-new-exp" class="btn btn-primary" disabled><span class="action-symbol" aria-hidden="true">+</span>记录实验</button>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <section class="kpi-grid" aria-label="关键概览">
-      <div class="kpi-card">
-        <div class="kpi-label">实验记录</div>
-        <div class="kpi-value mono" id="kpi-exps">-</div>
-        <div class="kpi-sub" id="kpi-exps-sub">加载中...</div>
+    <section id="panel-home" class="panel active" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
+      <div class="landing-head">
+        <div class="landing-title">
+          <h1 id="app-title">GPT-2 Pretrain Lab</h1>
+          <p id="app-subtitle">预训练实验看板 · 局域网实时监控</p>
+        </div>
+        <div class="landing-connection">
+          <div class="sync-meta">
+            <div class="sync-status" id="sync-status" data-state="pending" role="status"><span class="sync-dot" aria-hidden="true"></span><span id="sync-label">正在连接</span></div>
+            <div class="sync-stamp"><span>最近扫描</span> <time id="sync-time" class="mono">—</time></div>
+          </div>
+          <button id="lan-pill" class="lan-link mono" title="点击复制访问地址">
+            <span id="lan-url">连接中…</span><span class="copy-symbol" aria-hidden="true"></span>
+          </button>
+        </div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-label">实时曲线源 (TB / Log)</div>
-        <div class="kpi-value mono" id="kpi-runs">-</div>
-        <div class="kpi-sub" id="kpi-runs-sub">自动扫描 tfevents 与日志</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">已就绪数据包</div>
-        <div class="kpi-value mono" id="kpi-datasets">-</div>
-        <div class="kpi-sub" id="kpi-datasets-sub">读取 meta.json</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">GPU 节点状态</div>
-        <div class="kpi-value mono" id="kpi-gpu">-</div>
-        <div class="kpi-sub" id="kpi-gpu-sub">等待检测 nvidia-smi</div>
+
+      <section class="kpi-grid" aria-label="关键指标">
+        <button class="kpi-card" type="button" data-jump-tab="experiments">
+          <span class="kpi-label">实验记录</span>
+          <span class="kpi-value mono" id="kpi-exps">—</span>
+          <span class="kpi-sub" id="kpi-exps-sub">加载中…</span>
+          <span class="kpi-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="kpi-card" type="button" data-jump-tab="metrics">
+          <span class="kpi-label">实时曲线源</span>
+          <span class="kpi-value mono" id="kpi-runs">—</span>
+          <span class="kpi-sub" id="kpi-runs-sub">自动扫描 tfevents 与日志</span>
+          <span class="kpi-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="kpi-card" type="button" data-jump-tab="configs">
+          <span class="kpi-label">已就绪数据包</span>
+          <span class="kpi-value mono" id="kpi-datasets">—</span>
+          <span class="kpi-sub" id="kpi-datasets-sub">读取 meta.json</span>
+          <span class="kpi-arrow" aria-hidden="true">↗</span>
+        </button>
+        <button class="kpi-card" type="button" data-jump-tab="logs">
+          <span class="kpi-label">GPU 节点状态</span>
+          <span class="kpi-value mono" id="kpi-gpu">—</span>
+          <span class="kpi-sub" id="kpi-gpu-sub">等待检测 nvidia-smi</span>
+          <span class="kpi-arrow" aria-hidden="true">↗</span>
+        </button>
+      </section>
+
+      <div class="landing-sections">
+        <section class="card landing-card" aria-labelledby="landing-active-title">
+          <div class="card-head">
+            <h2 id="landing-active-title">进行中的实验</h2>
+            <button class="landing-link" type="button" data-jump-tab="experiments">全部记录 <span aria-hidden="true">↗</span></button>
+          </div>
+          <ul id="landing-experiments" class="landing-list">
+            <li class="landing-empty muted">正在加载实验记录…</li>
+          </ul>
+        </section>
+        <section class="card landing-card" aria-labelledby="landing-evals-title">
+          <div class="card-head">
+            <h2 id="landing-evals-title">最近评测</h2>
+            <button class="landing-link" type="button" data-jump-tab="evals">评测成绩 <span aria-hidden="true">↗</span></button>
+          </div>
+          <ul id="landing-evals" class="landing-list">
+            <li class="landing-empty muted">正在加载评测记录…</li>
+          </ul>
+        </section>
       </div>
     </section>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="experiments" role="tab">实验记录与进度</button>
-      <button class="tab" data-tab="metrics" role="tab">实时 Loss 与曲线</button>
-      <button class="tab" data-tab="configs" role="tab">模型参数与数据包</button>
-      <button class="tab" data-tab="evals" role="tab">评测基准与成绩</button>
-      <button class="tab" data-tab="logs" role="tab">实时日志与硬件</button>
-      <a id="tb-external-link" class="tab-link hidden" target="_blank" rel="noopener">TensorBoard ↗</a>
-    </nav>
-
-    <section id="panel-experiments" class="panel active">
+    <section id="panel-experiments" class="panel" role="tabpanel" aria-labelledby="tab-experiments" tabindex="0">
       <div class="toolbar">
-        <div class="filter-group" id="status-filters">
-          <button class="chip active" data-status="all">全部</button>
-          <button class="chip" data-status="running">进行中</button>
-          <button class="chip" data-status="planned">计划中</button>
-          <button class="chip" data-status="completed">已完成</button>
-          <button class="chip" data-status="paused">已暂停</button>
+        <div class="toolbar-title">
+          <h2>实验列表</h2>
+          <span id="experiments-count" class="muted"></span>
         </div>
-        <div class="toolbar-meta">
-          <span id="exp-file-hint" class="muted mono"></span>
+        <div class="filter-group" id="status-filters" role="group" aria-label="按状态筛选">
+          <button class="chip active" data-status="all" aria-pressed="true">全部</button>
+          <button class="chip" data-status="running" aria-pressed="false">进行中</button>
+          <button class="chip" data-status="planned" aria-pressed="false">计划中</button>
+          <button class="chip" data-status="completed" aria-pressed="false">已完成</button>
+          <button class="chip" data-status="paused" aria-pressed="false">已暂停</button>
         </div>
       </div>
-      <div id="experiments-list" class="exp-grid"></div>
+      <div id="experiments-list" class="experiment-groups"></div>
+      <p id="exp-file-hint" class="panel-footnote muted mono"></p>
     </section>
 
-    <section id="panel-metrics" class="panel">
+    <section id="panel-metrics" class="panel" role="tabpanel" aria-labelledby="tab-metrics" tabindex="0">
       <div class="metrics-layout">
         <aside class="runs-sidebar card">
           <div class="card-head">
             <h3>运行数据源</h3>
             <span class="badge mono" id="runs-count">0</span>
           </div>
-          <input id="run-search" class="input input-sm" type="search" placeholder="筛选 TB 目录或日志..." />
+          <input id="run-search" class="input input-sm" type="search" aria-label="筛选曲线数据源" placeholder="筛选 TB 目录或日志…" />
           <div id="runs-list" class="runs-list"></div>
         </aside>
 
         <div class="chart-stage">
           <div class="card chart-card">
+            <div class="card-head">
+              <h3>标量曲线</h3>
+              <span class="chart-axis-label mono muted">X 轴 · Step</span>
+            </div>
             <div class="chart-toolbar">
               <div id="tag-pills" class="filter-group"></div>
               <div class="chart-controls">
@@ -114,22 +160,22 @@
                   <span>对数 Y 轴</span>
                 </label>
                 <button id="btn-reset-zoom" class="btn btn-sm btn-ghost">重置缩放</button>
-                <button id="btn-export-png" class="btn btn-sm btn-ghost">导出 PNG</button>
+                <button id="btn-export-png" class="btn btn-sm btn-ghost" disabled>导出 PNG</button>
               </div>
             </div>
 
             <div class="canvas-wrap" id="canvas-wrap">
-              <canvas id="metrics-canvas"></canvas>
+              <canvas id="metrics-canvas" role="img" aria-label="训练指标随步数变化的曲线"></canvas>
               <div id="chart-tooltip" class="chart-tooltip hidden"></div>
               <div id="chart-empty" class="chart-empty hidden">
-                <p class="empty-title">暂无可绘制的标量曲线</p>
-                <p class="empty-desc">
-                  启动训练后，系统会自动扫描 <code>ckpt_dir/**/events.out.tfevents.*</code> 与 <code>*.log</code> 中的 <code>step | loss</code> 记录，无需单独启动 TensorBoard。
+                <p id="chart-empty-title" class="empty-title">暂无可绘制的标量曲线</p>
+                <p id="chart-empty-desc" class="empty-desc">
+                  启动训练或勾选已有数据源后，曲线将在这里显示。
                 </p>
               </div>
             </div>
             <div class="chart-hint muted">
-              提示：在图表上按住鼠标左键水平拖动可放大局部步数区间，双击图表重置视野。
+              水平拖动以放大步数区间，双击重置视图。
             </div>
           </div>
 
@@ -138,7 +184,7 @@
       </div>
     </section>
 
-    <section id="panel-configs" class="panel">
+    <section id="panel-configs" class="panel" role="tabpanel" aria-labelledby="tab-configs" tabindex="0">
       <div class="card section-card">
         <div class="card-head">
           <div>
@@ -177,7 +223,7 @@
       </div>
     </section>
 
-    <section id="panel-evals" class="panel">
+    <section id="panel-evals" class="panel" role="tabpanel" aria-labelledby="tab-evals" tabindex="0">
       <div class="card section-card">
         <div class="card-head">
           <div>
@@ -219,7 +265,7 @@
       </div>
     </section>
 
-    <section id="panel-logs" class="panel">
+    <section id="panel-logs" class="panel" role="tabpanel" aria-labelledby="tab-logs" tabindex="0">
       <div class="card section-card">
         <div class="card-head">
           <div>
@@ -237,13 +283,13 @@
             <p class="muted" id="log-path-label">选择日志文件查看最新输出</p>
           </div>
           <div class="log-controls">
-            <select id="log-select" class="input input-sm"></select>
-            <select id="log-lines" class="input input-sm">
+            <select id="log-select" class="input input-sm" aria-label="日志文件"></select>
+            <select id="log-lines" class="input input-sm" aria-label="读取行数">
               <option value="80">最近 80 行</option>
               <option value="150" selected>最近 150 行</option>
               <option value="400">最近 400 行</option>
             </select>
-            <input id="log-filter" class="input input-sm" type="search" placeholder="过滤关键词..." />
+            <input id="log-filter" class="input input-sm" type="search" aria-label="日志关键词" placeholder="过滤关键词…" />
             <button id="btn-reload-log" class="btn btn-sm btn-ghost">刷新日志</button>
           </div>
         </div>
@@ -262,7 +308,7 @@
     </section>
   </main>
 
-  <div id="exp-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="exp-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal">
       <div class="modal-head">
         <h3 id="modal-title">记录新实验</h3>
@@ -358,7 +404,7 @@
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="/static/app.js"></script>
 </body>
