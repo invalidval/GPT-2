@@ -60,7 +60,7 @@ torchrun --nproc-per-node 4 -m gpt2.train \
     2>&1 | tee train-44m.log
 ```
 
-```
+```bash
 torchrun --nproc-per-node 4 -m gpt2.train \
     --config gpt2/configs/gpt2-44m.json \
     --data-dir /workspace/chenyu/code/data/bin-8b \
@@ -68,12 +68,12 @@ torchrun --nproc-per-node 4 -m gpt2.train \
     2>&1 | tee train-44m.log
 ```
 
-```
+```bash
 python3 -m gpt2.loader.myloader --config gpt2/configs/gpt2-44m.json \
     --ckpt ../ckpts/44m/checkpoint_3999.pt
 ```
 
-
+```bash
 cd /workspace/chenyu/code/handmake
 while true; do
     LATEST=$(ls -t /workspace/chenyu/code/ckpts/1p7b/checkpoint_*.pt | head -1)
@@ -86,3 +86,21 @@ while true; do
         2>&1 | tee train-1p7b.log
     echo "== crashed, restart in 30s"; sleep 30
 done
+```
+
+
+sft
+
+```bash
+export HF_ENDPOINT=https://hf-mirror.com
+python - <<'EOF'
+from huggingface_hub import hf_hub_download
+p = hf_hub_download("meta-math/MetaMathQA", "MetaMathQA-395K.json", repo_type="dataset")
+print(p)
+EOF
+
+
+python -m gpt2.prepare_data.prepare_sft \
+    --input /root/.cache/huggingface/hub/datasets--meta-math--MetaMathQA/snapshots/aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18/MetaMathQA-395K.json \
+    --out-dir /workspace/chenyu/code/data/sft-metamath
+```

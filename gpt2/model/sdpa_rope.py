@@ -22,14 +22,15 @@ def chunked_cross_entropy(hidden, weight, labels, chunk_size=512):
     # hidden: (B, S-1, d_model), weight: (vocab, d_model), labels: (B, S-1)
     h = hidden.reshape(-1, hidden.size(-1))      # (N, d_model), N = B * (S - 1)
     y = labels.reshape(-1)                       # (N,)
-    n_tokens = y.numel()
+    n_positions = y.numel()                      # 全部位置(含被 mask 的),切 chunk 的循环上界
+    n_tokens = (y != -100).sum()                 # 只数算 loss 的位置(SFT 时 prompt/pad 是 -100),求平均的分母
 
     def _chunk_loss(h_c, y_c, w):
         logits = F.linear(h_c, w)                # 仅 (chunk_size, vocab)
         return F.cross_entropy(logits.float(), y_c, reduction="sum")
 
     total_loss = 0.0
-    for i in range(0, n_tokens, chunk_size):
+    for i in range(0, n_positions, chunk_size):
         h_c = h[i : i + chunk_size]
         y_c = y[i : i + chunk_size]
         if torch.is_grad_enabled():
