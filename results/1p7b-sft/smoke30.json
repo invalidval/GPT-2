@@ -1,0 +1,71 @@
+{
+  "results": {
+    "gsm8k": {
+      "exact_match,strict-match": 0.36666666666666664,
+      "exact_match_stderr,strict-match": 0.08798147953257401,
+      "exact_match,flexible-extract": 0.36666666666666664,
+      "exact_match_stderr,flexible-extract": 0.08798147953257401
+    }
+  },
+  "n": 30,
+  "ckpt": "/workspace/chenyu/code/ckpts/1p7b-sft/checkpoint_4599.pt",
+  "prompt": "chatml 0-shot, greedy, stop=<|im_end|>",
+  "samples": [
+    {
+      "q": "Janet’s ducks lay 16 eggs per day. She eats three for breakfast every morning and bakes muffins for her friends every da",
+      "gold": "18",
+      "pred_strict": "18",
+      "pred_flexible": "18",
+      "answer_head": "Janet lays 16 eggs per day, so she eats 3 eggs for breakfast every morning.\nShe bakes muffins for her friends every day with four eggs, so she uses 4 eggs for baking.\nThe total number of eggs she uses"
+    },
+    {
+      "q": "A robe takes 2 bolts of blue fiber and half that much white fiber.  How many bolts in total does it take?",
+      "gold": "3",
+      "pred_strict": "3",
+      "pred_flexible": "3",
+      "answer_head": "A robe takes 2 bolts of blue fiber.\nIt also takes half that much white fiber, so it takes 2/2 = 1 bolt of white fiber.\nIn total, the robe takes 2 bolts of blue fiber + 1 bolt of white fiber = 3 bolts "
+    },
+    {
+      "q": "Josh decides to try flipping a house.  He buys a house for $80,000 and then puts in $50,000 in repairs.  This increased ",
+      "gold": "70000",
+      "pred_strict": "78000",
+      "pred_flexible": "78000",
+      "answer_head": "The increase in value of the house is 150% of $80,000, which is 150/100 * $80,000 = $12,000.\nSo, the profit made from the increase in value is $12,000.\nJosh's profit is the increase in value minus the"
+    },
+    {
+      "q": "James decides to run 3 sprints 3 times a week.  He runs 60 meters each sprint.  How many total meters does he run a week",
+      "gold": "540",
+      "pred_strict": "540",
+      "pred_flexible": "540",
+      "answer_head": "James runs 3 sprints a week, and each sprint is 60 meters.\nSo, in total, he runs 3 * 60 = 180 meters each week.\nSince he runs 3 sprints a week, he runs a total of 180 * 3 = 540 meters a week.\n#### 540"
+    },
+    {
+      "q": "Every day, Wendi feeds each of her chickens three cups of mixed chicken feed, containing seeds, mealworms and vegetables",
+      "gold": "20",
+      "pred_strict": "2",
+      "pred_flexible": "2",
+      "answer_head": "Wendi gives her chickens 15 cups of feed in the morning and another 25 cups in the afternoon, so she needs to give her chickens a total of 15 + 25 = 40 cups of feed in the day.\nSince she needs to give"
+    },
+    {
+      "q": "Kylar went to the store to buy glasses for his new apartment. One glass costs $5, but every second glass costs only 60% ",
+      "gold": "64",
+      "pred_strict": "48",
+      "pred_flexible": "48",
+      "answer_head": "One glass costs $5, so the price of each second glass is 60% of $5, which is 0.60 * $5 = $3.\nKylar wants to buy 16 glasses, so he needs to pay for 16 glasses * $3 per glass = $48.\n#### 48\nThe answer i"
+    },
+    {
+      "q": "Toulouse has twice as many sheep as Charleston. Charleston has 4 times as many sheep as Seattle. How many sheep do Toulo",
+      "gold": "260",
+      "pred_strict": "260",
+      "pred_flexible": "260",
+      "answer_head": "If Seattle has 20 sheep, then Charleston has 4*20 = 80 sheep.\nAnd if Toulouse has twice as many sheep as Charleston, then Toulouse has 2*80 = 160 sheep.\nTherefore, Toulouse, Charleston, and Seattle ha"
+    },
+    {
+      "q": "Carla is downloading a 200 GB file. Normally she can download 2 GB/minute, but 40% of the way through the download, Wind",
+      "gold": "160",
+      "pred_strict": "120",
+      "pred_flexible": "120",
+      "answer_head": "Carla is downloading a 200 GB file.\nNormally, she can download 2 GB/minute, so it would take her 200/2 = 100 minutes to download the file.\nHowever, 40% of the way through the download, Windows forces "
+    }
+  ]
+}
