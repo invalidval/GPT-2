@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--tasks", default=None, help="覆盖本组默认任务列表(逗号分隔),如 --tasks gsm8k 单独跑")
     ap.add_argument("--limit", type=int, default=None, help="每任务只评前 N 条(冒烟用)")
     ap.add_argument("--batch-tokens", type=int, default=16384)
+    ap.add_argument("--log-samples", action="store_true", help="保存逐题输出(调试答案用,文件很大)")
     ap.add_argument("--out-dir", default=None)
     args = ap.parse_args()
 
@@ -51,7 +52,7 @@ def main():
         tasks=tasks,
         num_fewshot=nshot,
         limit=args.limit,
-        log_samples=False,
+        log_samples=args.log_samples,
     )
     print(make_table(results))
 

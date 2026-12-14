@@ -1,0 +1,9 @@
+{
+  "results": {
+    "minerva_math": {
+      "exact_match,none": 0.037,
+      "exact_match_stderr,none": 0.0,
+      "comment": "7 subjects micro-averaged by test-set size; per-subject jsons alongside"
+    }
+  }
+}

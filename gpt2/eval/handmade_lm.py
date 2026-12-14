@@ -27,7 +27,8 @@ class HandmadeLM(TemplateLM):
         self.model.eval()
         self.tokenizer = tokenizer
         self.device = device
-        self.batch_tokens = batch_tokens       # 一批最多多少 token(15 万词表的 logits 是显存大头)
+        self.batch_tokens = batch_tokens       # loglikelihood 一批最多多少 token(15 万词表的 logits 是显存大头)
+        self.gen_batch = 24                    # 生成一批多少条(右填充并行贪心;显存大头同样是整段 logits)
         self.n_ctx = model.freqs_cis.size(0)   # RoPE 预算的位置数 = 模型上下文长度
 
     # ---- lm-eval 要求的接口 ----
@@ -95,26 +96,59 @@ class HandmadeLM(TemplateLM):
 
     @torch.no_grad()
     def generate_until(self, requests, disable_tqdm=False):
-        results = []
+        # 批量贪心生成。关键正确性设计:【左对齐 + 逐行写到自己的长度位置】。
+        # 不能用右填充接续生成——那会让短上下文行的生成 token 与其上下文之间
+        # 隔着一段 EOS 填充,注意力被打断,输出全废(MATH 全 0 的教训)。
+        # 打分路径(loglikelihood)右填充无害,是因为 pad 永远排在被读位置之后;
+        # 生成路径每个新 token 都接在"该行真实内容的末尾"(scatter 写入),批内
+        # 每行的内容因此始终连续地占据 0..len-1 列,pad 只出现在更右侧、不可见。
+        jobs = []
         for req in requests:
             context, kw = req.args
-            stops = kw.get("until", [])
-            max_new = kw.get("max_gen_toks", 256)
-            ids = self.tok_encode(context)
-            gen, text = [], ""
+            jobs.append((context, kw.get("until", []), kw.get("max_gen_toks", 256)))
+        order = sorted(range(len(jobs)), key=lambda i: len(jobs[i][0]))
+        results = [""] * len(jobs)
+        for st in range(0, len(order), self.gen_batch):
+            chunk = order[st : st + self.gen_batch]
+            # 初始上下文超长的(如 minerva 4-shot 提示)只保留最后 n_ctx-1 个 token(左截断)
+            ctxs = [self.tok_encode(jobs[i][0])[-(self.n_ctx - 1):] or [self.eot_token_id]
+                    for i in chunk]
+            max_new = max(jobs[i][2] for i in chunk)
+            stops = [jobs[i][1] for i in chunk]
+            b = len(chunk)
+            W = min(self.n_ctx, max(len(c) for c in ctxs) + max_new)   # 矩阵宽度上限
+            ids = torch.full((b, W), self.eot_token_id, dtype=torch.long, device=self.device)
+            lens = []
+            for r, c in enumerate(ctxs):
+                ids[r, : len(c)] = torch.tensor(c, device=self.device)
+                lens.append(len(c))
+            gen = [[] for _ in range(b)]
+            done = [False] * b
             for _ in range(max_new):
-                window = ids[-(self.n_ctx - 1) :]     # 给新 token 留一个位置
-                logits = self.model(torch.tensor([window], device=self.device))[:, -1]
-                nxt = int(logits.argmax(-1).item())
-                if nxt == self.eot_token_id:
+                logits = self.model(ids)                              # (b, W, V)
+                for r in range(b):
+                    if done[r]:
+                        continue
+                    nxt = int(logits[r, lens[r] - 1].argmax(-1).item())
+                    if nxt == self.eot_token_id or lens[r] >= W:
+                        done[r] = True
+                        continue
+                    ids[r, lens[r]] = nxt                             # 接在该行真实内容末尾
+                    lens[r] += 1
+                    gen[r].append(nxt)
+                    text = self.tokenizer.decode(gen[r])
+                    # 命中任一停止串:截到最早出现处
+                    hit = [text.find(s) for s in stops[r] if s and s in text]
+                    if hit:
+                        results[chunk[r]] = text[: min(hit)]
+                        done[r] = True
+                if all(done):
                     break
-                ids.append(nxt)
-                gen.append(nxt)
-                text = self.tokenizer.decode(gen)
-                # 命中任一停止串:截到最早出现处
-                hit = [text.find(s) for s in stops if s and s in text]
-                if hit:
-                    text = text[: min(hit)]
-                    break
-            results.append(text)
+                if max(lens) >= W:                                    # 滑窗:整体丢最左一列
+                    ids = torch.cat([ids[:, 1:], torch.full((b, 1), self.eot_token_id,
+                                                            dtype=torch.long, device=self.device)], dim=1)
+                    lens = [l - 1 for l in lens]
+            for r in range(b):
+                if not done[r]:
+                    results[chunk[r]] = self.tokenizer.decode(gen[r])
         return results
