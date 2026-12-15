@@ -1,0 +1,31 @@
+{
+    "_comment": "1p7b 混合 SFT:smoltalk 350K(通用对话)+ MetaMathQA 150K(数学)= 500K 条 × 3 epoch ≈ 5700 步。起点 checkpoint_64999(从 base 重新 SFT,不在 math-SFT 上叠)。通用样本比数学长,micro_batch 减半、累积翻倍,总条数/步不变(256)",
+    "nlayers": 48,
+    "n_ctx": 1024,
+    "d_model": 1600,
+    "n_head": 25,
+    "vcb_sz": 151936,
+    "dropout": 0.0,
+    "scale": true,
+
+    "tokenizer": "Qwen/Qwen2.5-1.5B",
+    "eos_id": 151643,
+
+    "train": {
+        "max_lr": 2e-5,
+        "min_lr": 2e-6,
+        "warmup_steps": 150,
+        "total_steps": 5700,
+        "weight_decay": 0.1,
+        "beta1": 0.9,
+        "beta2": 0.95,
+        "grad_clip": 1.0,
+        "micro_batch": 8,
+        "grad_accum": 16,
+        "save_every": 1000,
+        "keep_last": 2,
+        "val_every": 250,
+        "dtype": "bfloat16",
+        "sharding_strategy": "shard_grad_op"
+    }
+}

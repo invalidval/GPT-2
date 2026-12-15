@@ -104,3 +104,10 @@ python -m gpt2.prepare_data.prepare_sft \
     --input /root/.cache/huggingface/hub/datasets--meta-math--MetaMathQA/snapshots/aa4f34d3d2d3231299b5b03d9b3e5a20da45aa18/MetaMathQA-395K.json \
     --out-dir /workspace/chenyu/code/data/sft-metamath
 ```
+
+CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
+/root/evalenv-xl/bin/python -m gpt2.eval.eval_gsm8k_chat \
+    --config gpt2/configs/sft-mix-1p7b.json \
+    --ckpt /workspace/chenyu/code/ckpts/1p7b-sft-mix/checkpoint_5699.pt \
+    --out results/1p7b-sft-mix/checkpoint_5699/gsm8k_chat_results.json \
+    2>&1 | tee eval-sftmix-gsm8k.log

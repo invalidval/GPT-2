@@ -15,14 +15,16 @@ pad 位置的 label 是 -100。pad 在 causal attention 里位于"右侧",
     <|im_start|>assistant
     {回答}<|im_end|>
 
-输入两种格式任选:
-    --input xx.json    MetaMathQA 原始格式,一个大 json 数组,元素含 query / response
-    --input xx.jsonl   通用格式,每行 {"messages": [{"role": ..., "content": ...}, ...]}
+输入两种格式,--input 可传多次做混合(如 通用对话 + 数学):
+    --input xx.jsonl       通用格式,每行 {"messages": [{"role": ..., "content": ...}, ...]}(多轮)
+    --input xx.json        MetaMathQA 原始格式,一个大 json 数组,元素含 query / response
+    --input xx.jsonl:35万  路径后加 ":N" 表示该输入最多采样 N 条(混合时控制配比用)
 
 用法(服务器,train venv):
     python -m gpt2.prepare_data.prepare_sft \
-        --input <MetaMathQA-395K.json 的路径> \
-        --out-dir /workspace/chenyu/code/data/sft-metamath \
+        --input /workspace/chenyu/code/data/sft-smoltalk.jsonl:350000 \
+        --input /root/.cache/huggingface/.../MetaMathQA-395K.json:150000 \
+        --out-dir /workspace/chenyu/code/data/sft-mix \
         --max-len 1024
 """
 
@@ -116,10 +118,17 @@ def render(tokenizer, messages, max_len, cache):
     return ids, mask
 
 
+def parse_input(spec):
+    """'路径' 或 '路径:N' -> (路径, 最多取 N 条)。N 省略或 0 = 全部。"""
+    parts = spec.rsplit(":", 1)
+    if len(parts) == 2 and parts[1].isdigit():
+        return parts[0], int(parts[1])
+    return spec, 0
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--input", required=True,
-                    help="MetaMathQA 的 .json,或通用 messages 格式的 .jsonl")
+    ap.add_argument("--input", action="append", required=True,
+                    help="可传多次做混合;'路径:N' 限制该输入最多取 N 条")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--max-len", type=int, default=1024,
                     help="单条样本 token 上限;数学题的答案在尾部,截断会教坏模型,所以超长整条丢弃")
@@ -131,10 +140,22 @@ def main():
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer)
 
-    reader = iter_jsonl if args.input.endswith(".jsonl") else iter_metamath
-    samples = list(reader(args.input))       # 全读进内存(几百 MB)再整体洗牌
-    random.Random(args.seed).shuffle(samples)
-    print(f"读到 {len(samples)} 条样本", flush=True)
+    rng = random.Random(args.seed)
+    samples = []
+    inputs_meta = []
+    for spec in args.input:
+        path, cap = parse_input(spec)
+        reader = iter_jsonl if path.endswith(".jsonl") else iter_metamath
+        one = list(reader(path))             # 单个输入全读进内存
+        total = len(one)
+        if cap and total > cap:
+            one = rng.sample(one, cap)       # 每个输入先按上限采样,再合并
+        inputs_meta.append({"input": path, "total": total, "took": len(one)})
+        samples += one
+    rng.shuffle(samples)                     # 合并后整体洗牌(配比在采样时已定)
+    for m in inputs_meta:
+        print(f"输入 {m['input']}: 取 {m['took']}/{m['total']}", flush=True)
+    print(f"合计 {len(samples)} 条样本", flush=True)
 
     os.makedirs(args.out_dir, exist_ok=True)
     cache = {}
@@ -161,7 +182,7 @@ def main():
 
     lens = np.asarray(all_lens)
     meta = {
-        "input": args.input,
+        "inputs": inputs_meta,
         "tokenizer": args.tokenizer,
         "max_len": args.max_len,
         "samples": len(lens),
