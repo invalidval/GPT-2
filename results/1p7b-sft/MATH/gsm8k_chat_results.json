@@ -1,6 +1,6 @@
 {
   "results": {
-    "gsm8k": {
+    "gsm8k_chat": {
       "exact_match,strict-match": 0.39423805913570886,
       "exact_match_stderr,strict-match": 0.013455748716208114,
       "exact_match,flexible-extract": 0.39651250947687644,

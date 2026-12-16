@@ -1,0 +1,91 @@
+{
+  "results": {
+    "math": {
+      "exact_match,none": 0.14285714285714285,
+      "exact_match_stderr,none": 0.07636035483212125
+    }
+  },
+  "per_subject": {
+    "algebra": {
+      "acc": 0.6667,
+      "n": 3
+    },
+    "counting_and_probability": {
+      "acc": 0.3333,
+      "n": 3
+    },
+    "geometry": {
+      "acc": 0.0,
+      "n": 3
+    },
+    "intermediate_algebra": {
+      "acc": 0.0,
+      "n": 3
+    },
+    "number_theory": {
+      "acc": 0.0,
+      "n": 3
+    },
+    "prealgebra": {
+      "acc": 0.0,
+      "n": 3
+    },
+    "precalculus": {
+      "acc": 0.0,
+      "n": 3
+    }
+  },
+  "n": 21,
+  "ckpt": "/workspace/chenyu/code/ckpts/1p7b-sft-mix/checkpoint_5699.pt",
+  "prompt": "chatml 0-shot, greedy, stop=<|im_end|>",
+  "samples": [
+    {
+      "q": "How many vertical asymptotes does the graph of $y=\\frac{2}{x^2+x-6}$ have?",
+      "gold": "2",
+      "pred": "2",
+      "answer_head": "To find the vertical asymptotes, we need to find the values of $x$ that make the denominator of the fraction equal to zero.\nWe can factor the denominator as $(x+3)(x-2)$.\nSo, the graph has vertical as"
+    },
+    {
+      "q": "What is the positive difference between $120\\%$ of 30 and $130\\%$ of 20?",
+      "gold": "10",
+      "pred": "10",
+      "answer_head": "First, calculate $120\\%$ of 30:\n\\[ 120\\% \\times 30 = 1.2 \\times 30 = 36. \\]\n\nNext, calculate $130\\%$ of 20:\n\\[ 130\\% \\times 20 = 1.3 \\times 20 = 26. \\]\n\nNow, find the positive difference between these"
+    },
+    {
+      "q": "Find $x$ such that $\\lceil x \\rceil + x = \\dfrac{23}{7}$. Express $x$ as a common fraction.",
+      "gold": "\\frac{9}{7}",
+      "pred": "-\\frac{5}{7}",
+      "answer_head": "The ceiling function $\\lceil x \\rceil$ rounds $x$ up to the nearest integer.\nSo, we have $\\lceil x \\rceil + x = \\dfrac{23}{7}$.\nSubtracting $\\lceil x \\rceil$ from both sides, we get $x = \\dfrac{23}{7}"
+    },
+    {
+      "q": "The probability of rain tomorrow is $\\frac{1}{11}$.  What is the probability that it will not rain tomorrow?  Express yo",
+      "gold": "\\frac{10}{11}",
+      "pred": "\\frac{10}{11}",
+      "answer_head": "The probability that it will not rain tomorrow is equal to 1 minus the probability that it will rain tomorrow.\nSo, the probability that it will not rain tomorrow is $1 - \\frac{1}{11} = \\boxed{\\frac{10"
+    },
+    {
+      "q": "$n$ fair 6-sided dice are simultaneously rolled. The probability that exactly two of them show a number other than 1 is ",
+      "gold": "4",
+      "pred": "6",
+      "answer_head": "The probability that exactly two of the dice show a number other than 1 is the product of the probabilities that exactly one die shows a number other than 1 and exactly one die shows a number other th"
+    },
+    {
+      "q": "Our club has 20 members, 10 boys and 10 girls.  In how many ways can we choose a president and a vice-president if we ha",
+      "gold": "380",
+      "pred": "2",
+      "answer_head": "If we have no restrictions other than the same person can't hold both offices, then we have 2 choices for the president and 1 choice for the vice-president.\nSo, there are $2 \\times 1 = \\boxed{2}$ ways"
+    },
+    {
+      "q": "In right triangle $ABC$, shown below, $\\cos{B}=\\frac{6}{10}$.  What is $\\tan{C}$?\n\n[asy]\ndraw((0,0)--(10,0)--(3.6,4.8)--",
+      "gold": "\\frac34",
+      "pred": "\\frac{4}{5}",
+      "answer_head": "Since $\\cos{B}=\\frac{6}{10}$, we have $\\frac{AC}{BC}=\\frac{6}{10}$.\nBy the Pythagorean Theorem, we have $AC=\\sqrt{10^2-6^2}=\\sqrt{100-36}=\\sqrt{64}=8$.\nTherefore, $\\tan{C}=\\frac{AC}{BC}=\\frac{8}{10}=\\"
+    },
+    {
+      "q": "In $\\triangle{ABC}$, shown, $\\cos{B}=\\frac{3}{5}$.  What is $\\cos{C}$?\n\n[asy]\ndraw((0,0)--(4,0)--(0,3)--cycle,black+line",
+      "gold": "\\frac{4}{5}",
+      "pred": "\\frac{2\\sqrt{2}}{5}",
+      "answer_head": "Since $\\cos{B}=\\frac{3}{5}$, we can use the Pythagorean identity $\\cos^2{B}+\\sin^2{B}=\\cos{2B}=\\frac{1}{2}$ to find $\\sin{B}$.\nSince $\\sin^2{B}+\\cos^2{B}=1$, we have $\\cos{2B}=\\cos^2{B}-\\sin^2{B}=\\fra"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "results": {
+    "gsm8k": {
+      "exact_match,strict-match": 0.34874905231235787,
+      "exact_match_stderr,strict-match": 0.0131222499071585,
+      "exact_match,flexible-extract": 0.35633055344958303,
+      "exact_match_stderr,flexible-extract": 0.013186683444435831
+    }
+  },
+  "n": 1319,
+  "ckpt": "/workspace/chenyu/code/ckpts/1p7b-sft-mix/checkpoint_5699.pt",
+  "prompt": "chatml 0-shot, greedy, stop=<|im_end|>",
+  "samples": [
+    {
+      "q": "Janet’s ducks lay 16 eggs per day. She eats three for breakfast every morning and bakes muffins for her friends every da",
+      "gold": "18",
+      "pred_strict": "16",
+      "pred_flexible": "16",
+      "answer_head": "Janet lays 16 eggs per day, so she has 16 eggs per day.\nShe eats 3 eggs for breakfast every morning, so she eats 3 eggs per day.\nShe bakes muffins for her friends every day with 4 eggs, so she bakes 4"
+    },
+    {
+      "q": "A robe takes 2 bolts of blue fiber and half that much white fiber.  How many bolts in total does it take?",
+      "gold": "3",
+      "pred_strict": "3",
+      "pred_flexible": "3",
+      "answer_head": "A robe takes 2 bolts of blue fiber.\nIt also takes half that much white fiber, so it takes 2/2 = 1 bolt of white fiber.\nIn total, the robe takes 2 bolts of blue fiber + 1 bolt of white fiber = 3 bolts "
+    },
+    {
+      "q": "Josh decides to try flipping a house.  He buys a house for $80,000 and then puts in $50,000 in repairs.  This increased ",
+      "gold": "70000",
+      "pred_strict": "150000",
+      "pred_flexible": "150000",
+      "answer_head": "The value of the house increased by 150%, which means the new value is $80,000 + ($80,000 * 150%) = $80,000 + $120,000 = $200,000.\nJosh made a profit of $200,000 - $50,000 = $150,000.\n#### 150000\nThe "
+    },
+    {
+      "q": "James decides to run 3 sprints 3 times a week.  He runs 60 meters each sprint.  How many total meters does he run a week",
+      "gold": "540",
+      "pred_strict": "540",
+      "pred_flexible": "540",
+      "answer_head": "James runs 3 sprints a week, and each sprint is 60 meters.\nSo, he runs a total of 3 * 60 = 180 meters each week.\nSince he runs 3 sprints a week, he runs a total of 180 * 3 = 540 meters a week.\n#### 54"
+    },
+    {
+      "q": "Every day, Wendi feeds each of her chickens three cups of mixed chicken feed, containing seeds, mealworms and vegetables",
+      "gold": "20",
+      "pred_strict": "2",
+      "pred_flexible": "2",
+      "answer_head": "Wendi has 20 chickens and she needs to feed them in the final meal of the day.\nIn the morning, she gives them 15 cups of feed.\nIn the afternoon, she gives them another 25 cups of feed.\nSo far, she has"
+    },
+    {
+      "q": "Kylar went to the store to buy glasses for his new apartment. One glass costs $5, but every second glass costs only 60% ",
+      "gold": "64",
+      "pred_strict": "1280",
+      "pred_flexible": "1280",
+      "answer_head": "One glass costs $5, but every second glass costs only 60% of the price, so each second glass costs $5 * 0.60 = $3.\nKylar wants to buy 16 glasses, so he needs to pay 16 * $5 = $80 for the first 16 glas"
+    },
+    {
+      "q": "Toulouse has twice as many sheep as Charleston. Charleston has 4 times as many sheep as Seattle. How many sheep do Toulo",
+      "gold": "260",
+      "pred_strict": "260",
+      "pred_flexible": "260",
+      "answer_head": "If Seattle has 20 sheep, then Charleston has 4 * 20 = 80 sheep.\nAnd if Toulouse has twice as many sheep as Charleston, then Toulouse has 2 * 80 = 160 sheep.\nTogether, Toulouse, Charleston, and Seattle"
+    },
+    {
+      "q": "Carla is downloading a 200 GB file. Normally she can download 2 GB/minute, but 40% of the way through the download, Wind",
+      "gold": "160",
+      "pred_strict": "320",
+      "pred_flexible": "320",
+      "answer_head": "Carla is downloading a 200 GB file.\nNormally, she can download 2 GB/minute, so in 1 minute she can download 2 GB.\nBut when she reaches the 150th minute, Windows forces a restart to install updates, wh"
+    }
+  ]
+}

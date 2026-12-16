@@ -1,6 +1,6 @@
 {
   "results": {
-    "math": {
+    "math_chat": {
       "exact_match,none": 0.14285714285714285,
       "exact_match_stderr,none": 0.07636035483212125
     }

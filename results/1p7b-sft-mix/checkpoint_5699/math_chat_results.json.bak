@@ -1,0 +1,91 @@
+{
+  "results": {
+    "math": {
+      "exact_match,none": 0.1164,
+      "exact_match_stderr,none": 0.004535439118762371
+    }
+  },
+  "per_subject": {
+    "algebra": {
+      "acc": 0.1794,
+      "n": 1187
+    },
+    "counting_and_probability": {
+      "acc": 0.0865,
+      "n": 474
+    },
+    "geometry": {
+      "acc": 0.0564,
+      "n": 479
+    },
+    "intermediate_algebra": {
+      "acc": 0.0742,
+      "n": 903
+    },
+    "number_theory": {
+      "acc": 0.0833,
+      "n": 540
+    },
+    "prealgebra": {
+      "acc": 0.1814,
+      "n": 871
+    },
+    "precalculus": {
+      "acc": 0.0568,
+      "n": 546
+    }
+  },
+  "n": 5000,
+  "ckpt": "/workspace/chenyu/code/ckpts/1p7b-sft-mix/checkpoint_5699.pt",
+  "prompt": "chatml 0-shot, greedy, stop=<|im_end|>",
+  "samples": [
+    {
+      "q": "How many vertical asymptotes does the graph of $y=\\frac{2}{x^2+x-6}$ have?",
+      "gold": "2",
+      "pred": "2",
+      "answer_head": "To find the vertical asymptotes, we need to find the values of $x$ that make the denominator of the fraction equal to zero.\nWe can factor the denominator as $(x+3)(x-2)$.\nSo, the graph has vertical as"
+    },
+    {
+      "q": "What is the positive difference between $120\\%$ of 30 and $130\\%$ of 20?",
+      "gold": "10",
+      "pred": "10",
+      "answer_head": "First, calculate $120\\%$ of 30:\n\\[ 120\\% \\times 30 = 1.2 \\times 30 = 36. \\]\n\nNext, calculate $130\\%$ of 20:\n\\[ 130\\% \\times 20 = 1.3 \\times 20 = 26. \\]\n\nNow, find the positive difference between these"
+    },
+    {
+      "q": "Find $x$ such that $\\lceil x \\rceil + x = \\dfrac{23}{7}$. Express $x$ as a common fraction.",
+      "gold": "\\frac{9}{7}",
+      "pred": "-\\frac{5}{7}",
+      "answer_head": "The ceiling function $\\lceil x \\rceil$ rounds $x$ up to the nearest integer.\nSo, we have $\\lceil x \\rceil + x = \\dfrac{23}{7}$.\nSubtracting $\\lceil x \\rceil$ from both sides, we get $x = \\dfrac{23}{7}"
+    },
+    {
+      "q": "Evaluate $i^5+i^{-25}+i^{45}$.",
+      "gold": "i",
+      "pred": "-1",
+      "answer_head": "We know that $i^2=-1$, so $i^4=(-1)^2=1$.\nTherefore, $i^5=i^4\\cdot i^2=1\\cdot(-1)=-1$.\nSimilarly, $i^{-25}=\\frac{1}{i^{25}}=\\frac{1}{i^{25}\\cdot i^2}=\\frac{1}{1\\cdot(-1)}=-1$.\nFinally, $i^{45}=\\left(i"
+    },
+    {
+      "q": "If $2^8=4^x$, what is the value of $x$?",
+      "gold": "4",
+      "pred": "4",
+      "answer_head": "We can rewrite $4^x$ as $(2^2)^x = 2^{2x}$.\nSo, we have $2^8 = 2^{2x}$.\nSince the bases are equal, we can set the exponents equal to each other: $8 = 2x$.\nSolving for $x$, we find $x = \\boxed{4}$.\nThe"
+    },
+    {
+      "q": "What is the 100th term of the arithmetic sequence 6, 10, 14, 18, ...?",
+      "gold": "402",
+      "pred": "402",
+      "answer_head": "The common difference in this arithmetic sequence is $10 - 6 = 4$.\nTo find the 100th term, we can use the formula for the nth term of an arithmetic sequence: $a_n = a_1 + (n-1)d$,\nwhere $a_n$ is the n"
+    },
+    {
+      "q": "For what values of $x$ is it true that $x^2 - 5x - 4 \\le 10$? Express your answer in interval notation.",
+      "gold": "x\\in[-2,7]",
+      "pred": "[-2,7]",
+      "answer_head": "We can rewrite the inequality as $x^2 - 5x - 14 \\le 0$.\nFactoring the quadratic, we have $(x-7)(x+2) \\le 0$.\nThe critical points are $x = -2$ and $x = 7$.\nWe can use a sign chart to determine the inte"
+    },
+    {
+      "q": "Mr. Madoff invests 1000 dollars in a fund that compounds annually at a constant interest rate.  After three years, his i",
+      "gold": "7",
+      "pred": "10\\%",
+      "answer_head": "The formula for compound interest is $A = P(1 + r/n)^{nt}$,\nwhere $A$ is the final amount, $P$ is the principal (initial investment), $r$ is the interest rate, $n$ is the number of times interest is c"
+    }
+  ]
+}

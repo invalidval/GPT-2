@@ -147,7 +147,7 @@ def main():
     se = math.sqrt(p_s * (1 - p_s) / max(1, n))
 
     out = {
-        "results": {"gsm8k": {
+        "results": {"gsm8k_chat": {
             "exact_match,strict-match": p_s,
             "exact_match_stderr,strict-match": se,
             "exact_match,flexible-extract": p_f,

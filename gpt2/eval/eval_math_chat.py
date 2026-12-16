@@ -142,7 +142,7 @@ def main():
     n_ok = sum(v[0] for v in per_subj.values())
     acc = n_ok / n
     out = {
-        "results": {"math": {
+        "results": {"math_chat": {
             "exact_match,none": acc,
             "exact_match_stderr,none": math.sqrt(acc * (1 - acc) / max(1, n)),
         }},

@@ -399,6 +399,15 @@ def scan_eval_results(results_dir: str) -> Dict[str, Any]:
         res = data.get("results")
         if not isinstance(res, dict) or not res:
             continue  # 不是 lm-eval 的结果文件
+        # 自写评测脚本(eval_math_chat)的分科成绩在顶层 per_subject 里,
+        # 展开成独立任务(math_chat_algebra 等),任务名带 _chat 后缀与 few-shot 版区分
+        for sub, m in (data.get("per_subject") or {}).items():
+            if not isinstance(m, dict) or m.get("acc") is None:
+                continue
+            acc, n = float(m["acc"]), int(m.get("n") or 0)
+            se = (acc * (1 - acc) / n) ** 0.5 if n else 0.0
+            res.setdefault(f"math_chat_{sub}", {"exact_match,none": acc,
+                                                "exact_match_stderr,none": se})
         rel = os.path.relpath(fp, results_dir)
         parts = rel.split(os.sep)
         model = parts[0]
