@@ -111,3 +111,16 @@ CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
     --ckpt /workspace/chenyu/code/ckpts/1p7b-sft-mix/checkpoint_5699.pt \
     --out results/1p7b-sft-mix/checkpoint_5699/gsm8k_chat_results.json \
     2>&1 | tee eval-sftmix-gsm8k.log
+
+
+```bash
+for combo in "g1s 1 1p7b-sft-mix/checkpoint_5699" "g2s 2 1p7b-sft-mix/checkpoint_5699" "g1b 1 1p7b/checkpoint_64999" "g2b 2 1p7b/checkpoint_64999"; do
+  set -- $combo
+  echo "===== $1 ====="
+  CUDA_VISIBLE_DEVICES=7 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 \
+  /root/evalenv-xl/bin/python -m gpt2.eval.eval_ckpt \
+      --config gpt2/configs/sft-mix-1p7b.json \
+      --ckpt /workspace/chenyu/code/ckpts/$3.pt \
+      --group $2 2>&1 | tee eval-$1.log
+done
+```

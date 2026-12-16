@@ -62,7 +62,10 @@ def batch_greedy(model, tokenizer, prompts, max_new, gen_batch, device):
     """批式贪心生成(继承 handmade_lm.generate_until 的正确性设计):
     每行的内容左对齐占 0..len-1 列,新 token 写到该行真实末尾(scatter),
     pad 只出现在更右侧、causal attention 下不可见——不需要 attention mask。"""
-    enc = [tokenizer.encode(p, add_special_tokens=False) for p in prompts]
+    n_ctx = model.freqs_cis.size(0)
+    # 超长题面左截断(与 handmade_lm 一致):只保留最后 n_ctx - max_new 个 token,给生成留足空间。
+    # GSM8K 题面短不会触发;MATH 有少数带 asy 图形代码的长题会走到这里。
+    enc = [tokenizer.encode(p, add_special_tokens=False)[-(n_ctx - max_new):] for p in prompts]
     order = sorted(range(len(enc)), key=lambda i: len(enc[i]))
     results = [""] * len(enc)
     for st in range(0, len(order), gen_batch):
